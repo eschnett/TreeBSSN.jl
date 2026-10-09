@@ -285,8 +285,16 @@ radii=8,4,2 t_end=40 finder=4`, 10 threads, 13 minutes) has the horizon every
 - **The horizon.** The mass and the spin stay at Kerr's to `10⁻³` at
   `h = 1/16`, with the finest cube `[0, 2]³` barely containing the horizon
   (its equatorial radius is `√(r₊² + a²) = 1.79`).
-- **The lapse.** Its error against Kerr-Schild is `0.27` at its worst
-  point, the gauge's drift away from the stationary slicing, as expected.
+- **The lapse.** The record's `alpha_linf = 0.27` is the worst point over
+  `r > r₊/2 = 0.8`, which on the equator reaches inside the horizon at
+  `√(r₊² + a²) = 1.79`. The profile along `x` (`test/lapse_profile.jl`)
+  splits it. Inside the horizon the lapse collapses: `α = 10⁻³ … 0.04` for
+  `x < 0.5` against Kerr-Schild's 0.35, rejoining it near `x ≈ 1.5`.
+  Outside the horizon (`x ≥ 1.79`) it is Kerr-Schild's to `≤ 3·10⁻⁵` at
+  `t = 1, 2`, `2.7·10⁻³` at `t = 5` (the gauge pulse leaving the collapsing
+  interior), and `2–4·10⁻⁴` at `t = 10, 20, 40`. The gauge drift outside
+  the horizon is small, and the record's lapse norm should be read over a
+  mask outside the horizon rather than outside `r₊/2`.
 
 ## Cost
 
