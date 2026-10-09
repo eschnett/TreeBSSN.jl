@@ -1,0 +1,123 @@
+# Working notes for Claude in TreeBSSN.jl
+
+Read `CODE.md` first: it is the design document and holds every measured
+number. This file is only about mechanics.
+
+**Contents**
+
+- [What this package is](#what-this-package-is)
+- [Commands](#commands)
+- [Things that will bite](#things-that-will-bite)
+- [Conventions](#conventions)
+- [Repository facts](#repository-facts)
+
+## What this package is
+
+BSSN with moving punctures on TreeAMR, for quantitative comparison with
+TreeGeneralizedHarmonic (`../TreeGeneralizedHarmonic`, "TreeGH").
+
+It started as a slimmed-down copy of TreeGH (`origin/main` 9ab2178). Several
+pieces came over unchanged or nearly so:
+- the precision and device helpers;
+- the SIMD lanes;
+- the stencils;
+- the kernel's addressing (`work_strides`, `axis_stencil`,
+  `mixed_stencil`);
+- the forests;
+- the parities and the rotating seam;
+- the integrator's partition;
+- the masked norms;
+- the horizon finder;
+- SimWatch.
+
+Everything about TreeGH's interior was left behind: the damping layer, the
+range projection, the tracked geometry and the fitted target. **Do not
+bring any of it back.** Here the singularity is handled the moving-puncture
+way: smoothed initial data, the limiter's caps and Kreiss–Oliger
+dissipation.
+
+The source of truth for the equations is McLachlan:
+- `~/Cactus/repos/mclachlan/m/McLachlan_BSSN.m`, the generator;
+- `~/Cactus/arrangements/McLachlan/ML_BSSN/src`, the generated code;
+- `~/Cactus/arrangements/EinsteinInitialData/Exact/src/metrics/Kerr_KerrSchild.F`,
+  the smoothed hole.
+
+## Commands
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.test()'
+```
+
+```bash
+julia --project=. -e 'using Pkg; Pkg.test(; julia_args = ["--threads=4"])'
+```
+
+```bash
+julia --project=test -t 8 test/hole_runs.jl key=value ...
+```
+
+`test/hole_runs.jl` is the long-run script (see its header for the keys).
+It writes `record.csv` and `simwatch.toml` into `output/<name>/`, which is
+gitignored. **Every long run uses SimWatch** (Erik's request, 2026-10-09):
+run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
+
+## Things that will bite
+
+- **The pointwise algebra must stay generic over `SIMD.Vec`.**
+  - `Vec` is not a `Number`. No `StaticArrays` arithmetic between a scalar
+    and an array, no rationals (`T(1)/T(3)`, never `1//3 * x`), no `cbrt`
+    (`_cbrt`), and no value branches (`_select`).
+  - The index macros `@t3`, `@s3` and `@Σ3` (`pointwise.jl`) write the
+    tensor algebra out with literal indices and fold `sym_index` at parse
+    time. Use them, not closures.
+- **`bssn_from_metric` inverts a 4×4.** It runs for initial data, Dirichlet
+  ghosts and the error reference, never on lanes.
+- **The smoothed Kerr-Schild data have a kink on the ring.**
+  - The polynomial is in `r²`, and `r²` is Lipschitz but not differentiable
+    on the ring `x² + y² = a², z = 0`.
+  - AD derivatives there are NaN; a test must not sample exactly on the
+    ring.
+  - This is the `Exact` thorn's model, kept for comparability.
+- **The lapse floor matters.** The gauge's `A` equation divides by `f αⁿ`,
+  and a spinning hole's lapse collapses exponentially at the center.
+  - With McLachlan's floor of `10⁻⁸` the run blows up at the origin near
+    `t ≈ 7.7 M` (h = 1/16).
+  - `hole_case` defaults to `α_min = 10⁻³`; `CODE.md`, "The lapse's floor",
+    has the measurements.
+- **The Hamiltonian constraint converges at about 2.7 after an evolution
+  in a Dirichlet box.** Exact ghosts next to evolved points make a layer.
+  On exact data it converges at 4. Do not "fix" the order test by
+  loosening it.
+- **Every hook depends on time.** `dirichlet(case, t)` is built at each call
+  with that call's `t`.
+- **Kernel rules (TreeGH's):**
+  - no `return` in a kernel body;
+  - `isbits` arguments only;
+  - `Val`s built once per problem;
+  - threading only through TreeAMR's `map_blocks!` and `mesh_mapreduce`;
+  - results bit-identical across thread counts (`threading_tests.jl`).
+
+## Conventions
+
+- `T` is the leading positional argument and `backend` a keyword. There are
+  no decimal literals where `T` is in play; write `T(1) / T(5)`.
+- The tests:
+  - each testset name is a claim;
+  - each file opens with a comment naming the failure it guards;
+  - comparisons between two spellings are to roundoff, never `isequal`.
+- `CODE.md` holds the design and every measured number, beside its
+  prediction. `PLAN.md` holds what is next. Both open with a table of
+  contents.
+- Commits follow TreeAMR's style: an imperative subject, and a prose body
+  with the measured numbers. Work on a `claude/<slug>` branch; never push,
+  open a PR or merge without being asked.
+- `TODO.md` is Erik's: gitignored, never modified.
+
+## Repository facts
+
+- Julia ≥ 1.11. TreeAMR 0.1.7+ (the rotating seam). SpacetimeMetrics,
+  IMEXRungeKutta, ApparentHorizonFinder and KorzynskiSpin come from GitHub
+  `main` through `[sources]`.
+- No `Manifest.toml` is tracked.
+- CI is copied from TreeGH: Julia `"1"`, ubuntu and macOS, plus ubuntu at 4
+  threads.

@@ -1,0 +1,39 @@
+name = "TreeBSSN"
+uuid = "1f1592ce-98de-4ee4-a5b3-41db8d6084b0"
+version = "0.1.0"
+authors = ["Erik Schnetter <schnetter@gmail.com>"]
+
+[deps]
+ApparentHorizonFinder = "2326d305-03d0-4260-ba27-fc7d1edfc55d"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
+IMEXRungeKutta = "6f46d5f7-e15e-41aa-a098-eed9d1a63ad8"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+KorzynskiSpin = "dddeb715-7fc8-4947-8935-98683755b697"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+SIMD = "fdea26ae-647d-5447-a871-4b548cad5224"
+SpacetimeMetrics = "77e61b41-605e-43a6-b70f-04b7dcd1f572"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+TreeAMR = "91bc416d-811c-44c1-9bc4-b9c8bbdbbd08"
+
+[sources]
+ApparentHorizonFinder = {rev = "main", url = "https://github.com/eschnett/ApparentHorizonFinder.jl"}
+IMEXRungeKutta = {rev = "main", url = "https://github.com/eschnett/IMEXRungeKutta.jl"}
+KorzynskiSpin = {rev = "main", url = "https://github.com/eschnett/KorzynskiSpin.jl"}
+SpacetimeMetrics = {rev = "main", url = "https://github.com/eschnett/SpacetimeMetrics.jl"}
+
+[compat]
+ApparentHorizonFinder = "2.1"
+Dates = "1.11"
+HDF5 = "0.17"
+IMEXRungeKutta = "1.2"
+KernelAbstractions = "0.9.42, 1"
+KorzynskiSpin = "1.1"
+LinearAlgebra = "1.11"
+SIMD = "3"
+SpacetimeMetrics = "1.6"
+StaticArrays = "1"
+TOML = "1"
+TreeAMR = "0.1.7"
+julia = "1.11"

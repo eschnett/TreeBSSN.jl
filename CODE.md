@@ -1,0 +1,299 @@
+# TreeBSSN: design and measured results
+
+**Contents**
+
+- [What this is](#what-this-is)
+- [The equations](#the-equations)
+- [The smoothed hole](#the-smoothed-hole)
+- [Discretization](#discretization)
+- [The limiter and the caps](#the-limiter-and-the-caps)
+- [Boundaries and symmetries](#boundaries-and-symmetries)
+- [The right-hand side](#the-right-hand-side)
+- [Analysis](#analysis)
+- [Measured results](#measured-results)
+- [The lapse's floor](#the-lapses-floor)
+- [Cost](#cost)
+- [Differences from McLachlan](#differences-from-mclachlan)
+
+## What this is
+
+BSSN with moving punctures on TreeAMR, written to compare with
+TreeGeneralizedHarmonic (TreeGH) on the same mesh, the same initial data and
+the same diagnostics. The mesh side is TreeGH's, slimmed down:
+- the vertex-centered field sets with `G = q/2 + 1`;
+- the fixed nested hierarchies;
+- the mirrors and the rotating seam;
+- RK4 by block owner;
+- the masked norms;
+- the horizon finder.
+
+The physics follows McLachlan's `ML_BSSN` as `ks-mclachlan.par` configures
+it, read off `~/Cactus/repos/mclachlan/m/McLachlan_BSSN.m`.
+
+## The equations
+
+There are 25 variables (`pointwise.jl`, `NV`):
+
+    φ = ln(γ)/12,  γ̃_ij = e^{−4φ}γ_ij,  K,  Ã_ij = e^{−4φ}(K_ij − ⅓γ_ij K),
+    Γ̃^i,  α,  A,  β^i,  B^i.
+
+`Adv[u] = β^k ∂_k u` (upwinded), and `Γ̃n^i = γ̃^{jk}Γ̃^i_jk` (McLachlan's
+`Xtn`) is used wherever `Γ̃^i` is not differentiated. Without matter
+(`EverythingFromBSSNCalc`):
+
+    ∂ₜφ    = −⅙(αK − ∂_kβ^k) + Adv[φ]
+    ∂ₜγ̃_ij = −2αÃ_ij + γ̃_ik∂_jβ^k + γ̃_jk∂_iβ^k − ⅔γ̃_ij∂_kβ^k + Adv[γ̃_ij]
+    ∂ₜK    = dotK + Adv[K],
+             dotK = −e^{−4φ}(γ̃^{ij}(∂_i∂_jα + 2∂_iφ∂_jα) − Γ̃n^i∂_iα) + α(Ã^i_jÃ^j_i + ⅓K²)
+    ∂ₜÃ_ij = e^{−4φ}(S_ij − ⅓γ̃_ij γ̃^{kl}S_kl) + α(KÃ_ij − 2Ã_ikÃ^k_j)
+             + Ã_ik∂_jβ^k + Ã_jk∂_iβ^k − ⅔Ã_ij∂_kβ^k + Adv[Ã_ij],
+             S_ij = −(∂_i∂_jα − Γ̃^k_ij∂_kα) + 2(∂_iα∂_jφ + ∂_jα∂_iφ) + αR_ij
+    ∂ₜΓ̃^i  = dotΓ̃^i + Adv[Γ̃^i],
+             dotΓ̃^i = −2Ã^{ij}∂_jα + 2α(Γ̃^i_jkÃ^{jk} − ⅔γ̃^{ij}∂_jK + 6Ã^{ij}∂_jφ)
+                      + γ̃^{jk}∂_j∂_kβ^i + ⅓γ̃^{ij}∂_j∂_kβ^k − Γ̃n^j∂_jβ^i + ⅔Γ̃n^i∂_jβ^j
+
+`R_ij = R̃_ij + R^φ_ij` is McLachlan's `Rt` (which differentiates the evolved
+`Γ̃^i`) plus `Rphi`.
+
+**The gauge** is McLachlan's `evolveA = evolveB = 1`,
+`advectLapse = advectShift = 1`, `fixAdvectionTerms = 1`, with
+`f = 2, n = 1, α_driver = 1, C = 3/4, η = 1` (`BSSNGauge`):
+
+    ∂ₜα   = −f αⁿ A + Adv[α]
+    ∂ₜA   = dotK + Adv[K] − α_driver (A − Adv[α]/(f αⁿ))
+    ∂ₜβ^i = C B^i + Adv[β^i]
+    ∂ₜB^i = dotΓ̃^i + Adv[Γ̃^i] − η (B^i + Adv[β^i]/C)
+
+The initial data are
+
+    A   = (β·∂α − ∂ₜα)/(f αⁿ)
+    B^i = (∂ₜβ^i − β·∂β^i)/C
+
+(`bssn_from_metric`, all derivatives analytic). For a stationary solution
+every right-hand side then vanishes: `dotK + Adv[K] = ∂ₜK = 0`, `A` equals
+the value the damping drives it to, and `∂ₜα = 0`. This is why this gauge was
+chosen. With McLachlan's `ks-mclachlan.par` as written (no advection,
+`fixAdvectionTerms = 0`), `∂ₜA = dotK − A = −β·∂K − A ≠ 0`, and Kerr-Schild
+drifts from the first step.
+
+Stationarity holds in the continuum and outside the smoothed region only.
+- **Inside `r < ε`** the data are not vacuum, so they evolve.
+- **The gauge's characteristic speeds are superluminal** (`√(2α)` for the
+  lapse), so that evolution reaches outside the horizon too. Lapse drift
+  outside the horizon is expected.
+- **BSSN does not damp the Hamiltonian constraint.**
+
+**The constraints** (`bssn_constraints_point`, `ML_BSSN_Constraints`):
+
+    H   = γ^{ij}R_ij − Ã^i_jÃ^j_i + ⅔K²
+    M_i = γ̃^{jk}(D̃_kÃ_ij + 6Ã_ij∂_kφ) − ⅔∂_iK
+    Γ̃n^i − Γ̃^i,  tr Ã,  det γ̃ − 1
+
+`H` is the ADM Hamiltonian constraint `R + K² − K_ijK^ij`, the same functional
+TreeGH's ADM monitor computes.
+
+## The smoothed hole
+
+`SmoothedKerrSchild(M, a; ε)` reproduces the `Exact` thorn's
+`Kerr/Kerr-Schild` with `parabolic = yes`, `power = 8`
+(`Exact/src/metrics/Kerr_KerrSchild.F:85-104`):
+- **The radius.** Where `r < ε`, the Kerr-Schild radius is replaced by
+  `ε(35/128 + 35/32 s − 35/64 s² + 7/32 s³ − 5/128 s⁴)`, with `s = r²/ε²`.
+  This is `C⁴` at `r = ε` and `35ε/128` at the ring.
+- **The 3+1 parts.** It is built from them, as the thorn's lapse and shift
+  are: `γ_ij = δ_ij + 2H l_i l_j`, `α = (1 + 2H)^{−1/2}`,
+  `β^i = 2H l_i/(1 + 2H)`.
+- **Why not `η + 2H l⊗l`.** That metric is not even Lorentzian at the
+  center: there `l` is not null, and `g_tt = −1 + 2H > 0`. The thorn
+  therefore takes `α` and `β` from `η − 2H l⊗l`, which is not the inverse of
+  what it evolves. Building the 4-metric from `(α, β, γ)` gives exactly the
+  thorn's initial data from a metric that is consistent everywhere.
+- **The kink on the ring.** The polynomial is in `r²`, and `r²` is
+  Lipschitz but not differentiable on the ring `x² + y² = a², z = 0`. The
+  "smoothed" data therefore have a cone-like kink there: finite, with
+  bounded but discontinuous first derivatives. This is the thorn's model,
+  kept for comparability. A smoother one would need a polynomial in `r⁴`
+  or a different radius.
+
+## Discretization
+
+- **Derivatives.** Centered order `q` (default 4) for every derivative but
+  advection. Mixed second derivatives are the tensor product of two first
+  derivatives.
+- **Advection.** McLachlan's upwind split
+  `Adv = Σ_k (β^k D⁰_k u + |β^k| Dˢ_k u)` (`stencils.jl`,
+  `upwind_weights`):
+  - `D⁰ ± Dˢ` is the stencil lopsided by one point towards `±β`, exact to
+    degree `q`;
+  - at `q = 4` it is `(−3, −10, 18, −6, 1)/12` on the offsets `−1 … 3`.
+- **Dissipation.** Kreiss–Oliger of order `q + 2`, `(ε/h)(−1)^{r+1}2^{−2r}(D₊D₋)^r`.
+  At `q = 4` this is exactly Cactus's Dissipation thorn at `order = 5`, so
+  `ε_KO = 0.2` is `ks-mclachlan.par`'s.
+- **Ghosts and prolongation.** Ghost width `G = q/2 + 1` (both the upwind
+  and the dissipation stencils reach `q/2 + 1`). Prolongation order
+  `q + 2`, TreeGH's interface rule for a system with second derivatives.
+- **Time.** RK4 with `dt = 0.4 h_min` (Cactus's `dtfac`), the same step on
+  every level.
+
+## The limiter and the caps
+
+`bssn_limiter!` is IMEXRungeKutta's stage and step limiter, so it reaches
+every state the right-hand side reads (McLachlan's `ML_BSSN_Enforce` runs in
+`MoL_PostStepModify`, after every substep). At every point (`bssn_enforce`)
+it does three things:
+
+1. It rescales `γ̃_ij` to `det γ̃ = 1`. Where `γ̃` is not positive definite
+   or not finite, it resets `γ̃` to `δ_ij`.
+2. It removes the trace of `Ã_ij`.
+3. It clamps `α` to `[α_min, α_max]` and every `|φ|`, `|K|`, `|Ã_ij|`,
+   `|Γ̃^i|`, `|A|`, `|β^i|`, `|B^i|` to its cap (`BSSNCaps`).
+
+All caps except `α_min` default to `∞`. The limiter adds what it did to two
+`diag` slots, and the record reports the totals per chunk (`resets`,
+`capped`).
+
+## Boundaries and symmetries
+
+- **Outer faces.** Dirichlet from the background's exact BSSN state at the
+  current time (`dirichlet`).
+- **Mirrors and the rotating seam.** These are TreeAMR's (M10, M12),
+  configured by the variables' tensor types (`boundaries.jl`):
+  - a component is odd across `x^d = 0` when `d` occurs an odd number of
+    times in it;
+  - under the quarter turn, the index `d1` becomes minus `d2` and `d2`
+    becomes `d1`.
+
+## The right-hand side
+
+`bssn_rhs_kernel!` works per point:
+1. it loads the state and every centered first and second derivative and
+   the 25 advection terms (`load_point`, `load_advection`);
+2. it evaluates `bssn_rhs_point`, the function the pointwise tests validate;
+3. it adds the dissipation and stores.
+
+On the CPU it runs on SIMD lanes, `W` points along the first axis as one
+`Vec{W,T}` (TreeGH's `lanes.jl`).
+
+It loads before it computes, about 160 live values, so on a GPU it will
+spill. TreeGH's streaming order is the remedy and is future work. The
+compiler removes the stencils of derivatives the algebra does not read.
+Spelling that restriction out by hand made no difference to the lanes and
+cost the scalar kernel 25 %.
+
+## Analysis
+
+`evolve!` writes a record row at `t = 0` and after every chunk:
+- the constraint norms (L2 normalized by the counted volume, and L∞) over the
+  points the case's mask counts;
+- the error against the background, in total and for the lapse;
+- `α_min`, `max|φ|`, `max|K|`;
+- the limiter's counts;
+- at the horizon cadence, the apparent horizon (ApparentHorizonFinder's fast
+  flow, Korzyński spin): `area`, `M_irr = √(A/16π)`, `J`,
+  `M_ch = √(M_irr² + J²/(4M_irr²))`.
+
+The mask is `ExcludedSphere(center, r₊/2)` for a hole (`hole_case`'s
+`excision_radius`), so the norms leave out the deep interior and nothing else.
+TreeGH's norms leave out its layer and core, which are larger; a comparison
+should read both codes' norms over a common shell (`level_constraint_norms`,
+`masked_norms` with a mask of the caller's).
+
+## Measured results
+
+All on an Apple M-series laptop (12 threads, aarch64, Julia 1.13.1),
+2026-10-09.
+
+**Pointwise** (`pointwise_tests.jl`):
+- Kerr-Schild, `a = 0.6` plain and `a = 0.8`, `0` smoothed (outside `ε`), is
+  a fixed point of all 25 equations to `≤ 2·10⁻¹⁵`, with
+  `H, M_i, Γ̃n − Γ̃, tr Ã, det γ̃ − 1` at the same level.
+- A boosted (`v = (0.3, −0.2, 0.1)`), rotated `a = 0.7` hole has field
+  equations that equal AD's `∂ₜ` to `2·10⁻¹⁶` against `|∂ₜu| ≈ 0.04–0.06`.
+- `α` and `β^i` do too, by the construction of `A` and `B^i`.
+
+**Convergence**: the Kerr-Schild exterior (`a = 0.6`, box `[3, 5]³`,
+Dirichlet), `ε_KO = 0.2`, `t = 0.5`, `N = 8, 12, 16`:
+
+| mesh | `h` | L2 error | rate | `H` (L2) | rate |
+|---|---|---|---|---|---|
+| uniform, `2³` roots | 1/8 … 1/16 | 2.5e-8 → 1.6e-9 | **3.96** | 1.4e-6 → 2.1e-7 | 2.67 |
+| one refined block | 1/16 … 1/32 | 1.8e-8 → 1.2e-9 | **3.97** | 1.1e-6 → 1.6e-7 | 2.76 |
+
+The constraint's lower rate is the Dirichlet faces: exact ghosts next to
+evolved points make a layer with `H = O(h²)` over a width `h`. On the exact
+data it converges at 4 (`convergence_tests.jl`).
+
+**Symmetry**: the rotating octant's right-hand side equals the full box's at
+every shared point to `8·10⁻¹⁴` against `|rhs| ≈ 28` (origin and axes
+included). The same holds for the reflecting octant at `a = 0`.
+
+**Kernel cost** (`h = 1/4`, 8 blocks of `32³`, one thread):
+
+| | ns per point |
+|---|---|
+| scalar kernel | 766 |
+| SIMD kernel (`W = 4`) | 420 |
+| the whole right-hand side (scatter, ghost fill with Dirichlet data, kernel) | 734 |
+
+## The lapse's floor
+
+The small hole (`M = 1`, `a = 0.8`, `ε = 1`) runs on the rotating octant
+`[0, 16]³`: `2³` roots of `16³`, cubes of radii 8, 4, 2, `h = 1/16` on
+`[0, 2]³`, `ε_KO = 0.2`, `t_end = 20`.
+
+| variant | outcome |
+|---|---|
+| `α_min = 10⁻⁸` (McLachlan's) | `α_min` falls by `e` every `≈ 0.9 M` (0.048, 0.028, 0.010, 0.0044, 0.0024, 0.0019, 0.0009 at `t = 1 … 7`); NaN at the origin at `t = 7.67` |
+| same, `ε_KO = 0.5` | NaN at `t ≈ 6.5`: more dissipation does not help |
+| same, one more level (`h = 1/32`) | not followed past `t = 4` (`α_min` 0.0049 there, on the same course) |
+| `a = 0`, reflecting octant | stable to `t ≥ 9`, `α_min` settles at `≈ 0.02` (a trumpet), `H_l2 ≈ 8·10⁻⁶` |
+| `α_driver = 0` | stable to `t = 20`; `α` collapses to the floor `10⁻⁸` at `t ≈ 6`; `H_l2 = 2.6·10⁻³` at `t = 20`, falling |
+| **`α_min = 10⁻³`** | stable to `t = 20`; the floor is reached at `t ≈ 7`, about 5000 caps per chunk after; `H_l2 = 2.6·10⁻³` at `t = 20`, falling |
+
+**The diagnosis.** The `A` equation's damping term
+`α_driver Adv[α]/(f αⁿ)` divides by the lapse. A spinning hole's lapse
+collapses exponentially at the center, and once it falls below about `10⁻⁴`
+the term amplifies the round-off of `β·∂α` there into a NaN at the origin
+within a fraction of an `M`.
+- **Without the term** (`α_driver = 0`) the run is stable.
+- **With a floor of `10⁻³`** the term is bounded and the run is stable.
+
+**The choice.** `hole_case` defaults to `α_min = 10⁻³`. It keeps the gauge
+Erik chose unchanged where `α > 10⁻³`, which is everywhere outside a small
+region deep inside the horizon. The `a = 0` hole does not collapse that far:
+its trumpet forms at `α ≈ 0.02`.
+
+The symmetry is not the cause: the octant's right-hand side is the box's to
+roundoff (above).
+
+## Cost
+
+The comparison run has 64 blocks of `32³` on `[0, 128]³` (`h = 1`), and each
+refined cube `[0, R]³` at `h = R/64` adds `128³` points:
+- six levels of about `2.1·10⁶` points, `1.3·10⁷` in all;
+- at `dt = 0.4/32`, `t = 128 M` is `10 240` steps of four right-hand sides.
+
+At the measured `≈ 0.7 μs` per point per thread for a whole right-hand side,
+that is
+`1.3·10⁷ × 4 × 10 240 × 0.7 μs ≈ 3.7·10⁵` thread-seconds, about 100
+thread-hours: 4 hours on a 32-core node, 9 hours on this laptop at full use.
+Carpet's time subcycling would cut it by about 3 (`PLAN.md`).
+
+## Differences from McLachlan
+
+- **The gauge.** Fully advected with `fixAdvectionTerms` (see above), and
+  `α_min = 10⁻³` in `hole_case`.
+- **The conformal metric.**
+  - `γ̃^{ij}` is the true inverse, where McLachlan uses the adjugate
+    (`detgt → 1`, "TODO COMPATIBILITY");
+  - `det γ̃ = 1` is actually enforced (McLachlan's `ML_BSSN_Enforce`
+    multiplies by `1^{−1/3}`);
+  - the two agree once `det γ̃ = 1`.
+- **The initial data.**
+  - `Γ̃^i` is analytic, not finite differences of `γ̃_ij`;
+  - `A`, `B^i` are analytic;
+  - there is no `extrapolate-gammas` at the boundary: the Dirichlet ghosts
+    are exact.
+- **Outer boundary.** Dirichlet, not NewRad.
+- **Time.** No subcycling, and prolongation of order `q + 2 = 6` rather than
+  5.

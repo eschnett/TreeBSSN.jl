@@ -1,0 +1,181 @@
+# The driver: one chunked evolution loop, and the analysis record a run is
+# judged by.
+#
+# TreeGeneralizedHarmonic's `evolve!` without its interior: no relaxation rate,
+# no tracked geometry, no fitted target, no hand-over. What is left is the loop
+# — chunks of fixed-step RK4 on one problem, a record row after each — and the
+# record: the constraint norms over the points the case's mask counts, the
+# error against the background, the lapse's minimum, what the limiter did, and
+# at the horizon cadence the apparent horizon's area, mass and spin. The mesh
+# is the caller's and stays fixed (`hole_forest`); adaptive regridding and
+# checkpointing are TreeGeneralizedHarmonic's and not yet carried over
+# (`PLAN.md`).
+
+"""
+    forest_levels(forest) -> Vector{Int}
+
+How many leaves sit at each level, `0` first.
+"""
+function forest_levels(forest::Forest)
+    counts = zeros(Int, maxlevel(forest) + 1)
+    for k in forest.leaves
+        counts[level(k) + 1] += 1
+    end
+    return counts
+end
+
+"""
+    state_extrema(p::BSSNProblem, u) -> (; α_min, φ_max, K_max, finite)
+
+The lapse's minimum, the largest `|φ|` and `|K|` over every owned point, and
+whether every value of `u` is finite — the puncture's health at a glance,
+reduced by TreeAMR's `mesh_mapreduce` so that it does not depend on the thread
+count.
+"""
+function state_extrema(p::BSSNProblem{T}, u) where {T}
+    big = T(Inf)
+    α_min = mesh_mapreduce(identity, min, big, p.U, u; vars=IALPHA)
+    φ_max = mesh_mapreduce(abs, max, zero(T), p.U, u; vars=IPHI)
+    K_max = mesh_mapreduce(abs, max, zero(T), p.U, u; vars=ITRK)
+    nonfinite = mesh_mapreduce(x -> isfinite(x) ? zero(T) : one(T), +, zero(T), p.U, u;
+                               weight=k -> one(T))
+    return (; α_min, φ_max, K_max, finite=iszero(nonfinite))
+end
+
+# The observer with the chunk's record row if it takes one.
+call_observer(f, p, t, u, row) =
+    applicable(f, p, t, u, row) ? f(p, t, u, row) : f(p, t, u)
+
+"""
+    evolve!(T = Float64, case; forest, q, ops, t_end, chunk = case.chunk,
+            cfl = 2//5, backend = CPU(), observer = nothing, perturb = nothing,
+            simd_width = nothing, horizon_every = nothing)
+        -> (; records, nsteps, U, u, problem, forest, …)
+
+Evolve `case` on `forest` from its exact data at `t = 0` to `t_end`, in chunks
+of `chunk`, with RK4 at `dt = cfl · h_min` (trimmed so that every chunk is a
+whole number of steps), and return the record: one row at `t = 0` and one after
+every chunk, each a `NamedTuple` of `Float64`s and counts —
+
+- `t`, `dt`, `steps`;
+- `ham_l2`, `ham_linf`, `mom_l2`, `mom_linf`, `gam_l2`, `gam_linf` (the largest
+  component), over the points [`case_mask`](@ref) counts;
+- `err_l2`, `err_linf`, `alpha_l2`, `alpha_linf`, the error against the
+  background (the gauge is not the background's inside the horizon, nor, after
+  the gauge transient passes, outside it: the lapse drifts);
+- `α_min`, `φ_max`, `K_max`, `finite`, and the limiter's `resets` and `capped`
+  over the chunk;
+- at the horizon cadence (the case's [`Horizon`](@ref), or `horizon_every`
+  records), `horizon_success`, `area`, `M_irr`, `J`, `M_ch`, `r_min`, `r_mean`,
+  `r_max` — `nothing` otherwise;
+- `nblocks`, `levels`, `h`, `wall`.
+
+`ops` carries the prolongation order, which must be `q + 2`. `perturb(U)` may
+modify the initial data on the field set before the run starts; `observer(p, t,
+u[, row])` is called after every row.
+"""
+function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
+                 chunk=case.chunk, cfl=T(2) / T(5), backend=CPU(), observer=nothing,
+                 perturb=nothing, simd_width=nothing) where {T}
+    t0_wall = time()
+    t_end, chunk, cfl = T(t_end), T(chunk), T(cfl)
+    t_end > 0 || throw(ArgumentError("t_end must be positive, got $t_end."))
+    chunk > 0 || throw(ArgumentError(
+        "chunk must be positive, got $chunk: it is the cadence the record is " *
+        "written at. The case carries one; pass it here if the case does not."))
+    G = q ÷ 2 + 1
+    U = FieldSet{T}(forest, NV; G=G, centering=vertexcentered(3),
+                    parity=state_parity(forest), rotation=state_rotation(forest),
+                    backend=backend)
+    schedule = GhostSchedule(U, ops)
+    fill_exact!(U, case, zero(T))
+    perturb === nothing || perturb(U)
+    u = statevector(U)
+    gather!(u, U)
+    all(isfinite, u) || throw(ArgumentError(
+        "the initial data is not finite: $(count(!isfinite, u)) of $(length(u)) " *
+        "values are NaN or Inf. A smoothed hole is finite everywhere; an " *
+        "unsmoothed one must not be on the mesh."))
+    p = BSSNProblem(U, schedule, case; q=q, simd_width=simd_width)
+    # The initial data go through the limiter like every later state.
+    bssn_limiter!(u, nothing, p, zero(T))
+
+    hz = case.horizon
+    hlm_seed = nothing
+    R = tofloat64
+    records = NamedTuple[]
+    nsteps = 0
+
+    function record!(t, dt, steps)
+        bssn_constraints!(p, u, t)
+        c = constraint_norms(p)
+        bssn_error!(p, u, t)
+        e = error_norms(p)
+        ex = state_extrema(p, u)
+        lc = clear_limiter_counts!(p)
+        hrow = (horizon_success=nothing, area=nothing, M_irr=nothing, J=nothing,
+                M_ch=nothing, r_min=nothing, r_mean=nothing, r_max=nothing)
+        if hz !== nothing && hz.every > 0 && iszero(mod(length(records), hz.every)) &&
+           ex.finite
+            h = try
+                find_bssn_horizon(p, u, t; N=hz.N,
+                                  r_seed=iszero(hz.r_seed) ? nothing : hz.r_seed,
+                                  hlm=hlm_seed, spin=hz.spin, unif_tol=hz.unif_tol,
+                                  atol=hz.atol, maxiters=hz.maxiters,
+                                  verbosity=hz.verbosity)
+            catch err
+                err isa InterruptException && rethrow()
+                @warn "the horizon find at t = $(R(t)) threw" exception = err
+                nothing
+            end
+            if h !== nothing
+                h.success && (hlm_seed = h.hlm)
+                hrow = (horizon_success=h.success, area=h.area, M_irr=h.M_irr, J=h.J,
+                        M_ch=h.M_ch, r_min=h.r_min, r_mean=h.r_mean, r_max=h.r_max)
+            end
+        end
+        row = (t=R(t), dt=R(dt), steps=steps,
+               ham_l2=R(c.ham_l2), ham_linf=R(c.ham_linf),
+               mom_l2=R(maximum(c.mom_l2)), mom_linf=R(maximum(c.mom_linf)),
+               gam_l2=R(maximum(c.gam_l2)), gam_linf=R(maximum(c.gam_linf)),
+               err_l2=R(e.err_l2), err_linf=R(e.err_linf), alpha_l2=R(e.alpha_l2),
+               alpha_linf=R(e.alpha_linf), α_min=R(ex.α_min), φ_max=R(ex.φ_max),
+               K_max=R(ex.K_max), finite=ex.finite, resets=R(lc.resets),
+               capped=R(lc.capped), hrow..., nblocks=nleaves(forest),
+               levels=forest_levels(forest), h=R(minimum_spacing(T, forest)),
+               wall=time() - t0_wall)
+        push!(records, row)
+        observer === nothing || call_observer(observer, p, t, u, row)
+        return row
+    end
+
+    record!(zero(T), zero(T), 0)
+    nchunks = ceilint(t_end / chunk)
+    dt_max = bssn_dt(p; cfl=cfl)
+    integ_prev = nothing
+    for c in 1:nchunks
+        tstart = min((c - 1) * chunk, t_end)
+        stop = min(c * chunk, t_end)
+        stop > tstart || break
+        steps = max(1, ceilint((stop - tstart) / dt_max))
+        dt = (stop - tstart) / steps
+        integ = bssn_integrator(p, u, (tstart, stop); dt=dt, alias_u0=true,
+                                reuse=integ_prev)
+        integ_prev = integ
+        integ.nsteps == steps || error(
+            "internal error: the integrator counts $(integ.nsteps) steps over this " *
+            "chunk where the driver sized $steps.")
+        for _ in 1:steps
+            IRK.step!(integ)
+        end
+        u = integ.u
+        nsteps += steps
+        row = record!(stop, dt, steps)
+        row.finite || break
+    end
+    return (records=records, nsteps=nsteps, nchunks=length(records) - 1, U=U, u=u,
+            problem=p, forest=forest, h=R(minimum_spacing(T, forest)),
+            nblocks=nleaves(forest), levels=forest_levels(forest))
+end
+
+evolve!(case::BSSNCase{T}; kwargs...) where {T} = evolve!(T, case; kwargs...)

@@ -1,0 +1,102 @@
+# The time integrator — IMEXRungeKutta's classical RK4, its stage arithmetic
+# run by block owner — and the limiter it applies to every state it forms.
+
+"""
+    state_partition(U::FieldSet, u) -> Vector{UnitRange{Int}} or nothing
+
+The block-ownership partition of the state vector `u` of `U`, as
+IMEXRungeKutta's `partition` keyword takes it: element `c` holds the entries of
+the blocks in chunk `c` of TreeAMR's `threadchunks(nblocks(U))`, one element per
+thread, padded with empty ranges. `nothing` for a state that is not a CPU
+`Array` (a device array is combined by one broadcast on the device).
+"""
+function state_partition(U::FieldSet{T,D}, u) where {T,D}
+    u isa Array || return nothing
+    L = U.forest.N^D * U.nvars
+    length(u) == L * nblocks(U) || throw(DimensionMismatch(
+        "the state vector has $(length(u)) entries but the field set's blocks " *
+        "hold $(L * nblocks(U))."))
+    parts = UnitRange{Int}[(first(r) - 1) * L + 1:last(r) * L
+                           for r in TreeAMR.threadchunks(nblocks(U))]
+    while length(parts) < Threads.nthreads()
+        push!(parts, 1:0)
+    end
+    return parts
+end
+
+"""
+    bssn_enforce_kernel!(u, diag, caps)
+
+[`bssn_enforce`](@ref) at every owned point of the state array `u`, in place,
+adding what it did to the `diag` slots `DIAG_RESET` and `DIAG_CAPPED`.
+"""
+@kernel function bssn_enforce_kernel!(u, diag, caps)
+    I = @index(Global, NTuple)
+    b = I[4]
+    T = eltype(u)
+    v0 = SVector{NV,T}(@ntuple 25 v -> (@inbounds u[I[1], I[2], I[3], v, b]))
+    w, flags = bssn_enforce(v0, caps)
+    @nexprs 25 v -> (@inbounds u[I[1], I[2], I[3], v, b] = w[v])
+    @inbounds diag[I[1], I[2], I[3], DIAG_RESET, b] += T(flags.reset)
+    @inbounds diag[I[1], I[2], I[3], DIAG_CAPPED, b] += T(flags.capped)
+end
+
+"""
+    bssn_limiter!(u, integrator, p, t)
+
+The limiter IMEXRungeKutta applies as both the stage and the step limiter, so
+that every state the integrator forms — the three stage values of a step the
+right-hand side reads, and the step's result — has `det γ̃ = 1`, `tr Ã = 0`
+and its variables within the case's caps ([`bssn_enforce`](@ref); McLachlan's
+`ML_BSSN_Enforce` runs in `MoL_PostStepModify`, after every substep, which is
+the same set of states). It is the only place the state is written outside the
+integrator's own arithmetic.
+"""
+function bssn_limiter!(u, integrator, p, t)
+    map_blocks!(bssn_enforce_kernel!, p.U, statearray(u, p.U), p.diag.work, p.case.caps)
+    return nothing
+end
+
+"""
+    clear_limiter_counts!(p) -> (resets, capped)
+
+The limiter's totals since they were last cleared, summed over the mesh, and the
+two slots zeroed.
+"""
+function clear_limiter_counts!(p::BSSNProblem{T}) where {T}
+    r = mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_RESET, weight=k -> one(T))
+    c = mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_CAPPED, weight=k -> one(T))
+    for b in 1:nblocks(p.diag)
+        interiorview(p.diag, b, DIAG_RESET) .= zero(T)
+        interiorview(p.diag, b, DIAG_CAPPED) .= zero(T)
+    end
+    return (resets=r, capped=c)
+end
+
+"""
+    bssn_integrator(p::BSSNProblem, u, tspan; dt, alias_u0 = false, reuse = nothing)
+
+A fixed-step RK4 integrator for `p` from `u` over `tspan`, in steps of at most
+`dt`, with [`bssn_limiter!`](@ref) as its stage and step limiter and the
+ownership partition of [`state_partition`](@ref). Advance it with
+IMEXRungeKutta's `step!` or `solve!`. `alias_u0 = true` steps `u` in place;
+`reuse` takes over an earlier integrator's scratch on the same mesh.
+"""
+function bssn_integrator(p::BSSNProblem{T}, u, tspan; dt, alias_u0::Bool=false,
+                         reuse=nothing) where {T}
+    t0, t1 = T(tspan[1]), T(tspan[2])
+    return IRK.init(IRK.IMEXProblem(bssn_rhs!, nothing, u, (t0, t1), p), IRK.RK4();
+                    dt=T(dt), stage_limiter=bssn_limiter!, step_limiter=bssn_limiter!,
+                    partition=state_partition(p.U, u), alias_u0=alias_u0, reuse=reuse)
+end
+
+"""
+    bssn_solve(p::BSSNProblem, u, tspan; dt, alias_u0 = false) -> u′
+
+Integrate `p` from `u` over `tspan` and return the state at `tspan[2]`.
+"""
+function bssn_solve(p::BSSNProblem, u, tspan; dt, alias_u0::Bool=false)
+    integ = bssn_integrator(p, u, tspan; dt=dt, alias_u0=alias_u0)
+    IRK.solve!(integ)
+    return integ.u
+end
