@@ -73,9 +73,10 @@ Made with Erik, 2026-10-09:
 - **Time subcycling.** McLachlan's Carpet steps each level at its own `dt`;
   TreeAMR advances the whole hierarchy at the finest. On the comparison
   mesh that is about 3× the work of a subcycled run.
-- **The kernel on a GPU.** It loads every derivative before it computes,
-  about 160 live values, which spills on a device. TreeGH's streaming order
-  is the remedy.
+- **The kernel on a GPU.** It runs, and computes the CPU's numbers to
+  roundoff (`CODE.md`, "On a GPU"), at 6 ns a point on an H200. It loads
+  every derivative before it computes, about 160 live values, which spills;
+  TreeGH's streaming order (1.1 ns a point for GH) is the remedy.
 - **Adaptive regridding and checkpointing.** TreeGH's Löhner indicator,
   regrid branch and checkpoint/restart were not carried over; the comparison
   runs use fixed hierarchies.

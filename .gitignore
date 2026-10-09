@@ -6,3 +6,4 @@ Manifest.toml
 /bin/output/
 TODO.md
 /output/
+/.claude/

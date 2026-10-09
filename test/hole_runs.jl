@@ -14,6 +14,7 @@
 #   alpha_min=1e-3 phi_max=Inf ...  the caps: alpha_min alpha_max phi_max K_max
 #                                   At_max Xt_max A_max beta_max B_max
 #   finder=4 horizon_N=16           the horizon every `finder` records (0: never)
+#   backend=cpu|cuda                cuda needs CUDA in the active environment
 #   out=output/<name> name=<label>  where `record.csv` and `simwatch.toml` go
 #
 # The default mesh is the one Erik asked for: h = 1 on [0, 128]³ and five
@@ -56,6 +57,12 @@ capkeys = ("alpha_min" => :α_min, "alpha_max" => :α_max, "phi_max" => :φ_max,
 caps = BSSNCaps{T}(; α_min=T(1) / T(1000),
                    (s => T(rat(OPTIONS[k])) for (k, s) in capkeys if haskey(OPTIONS, k))...)
 finder = parse(Int, opt("finder", "4"))
+backend = if opt("backend", "cpu") == "cuda"
+    @eval using CUDA
+    Base.invokelatest(() -> CUDA.CUDABackend())
+else
+    TreeBSSN.CPU()
+end
 name = opt("name", @sprintf("a%g-L%g-N%d-r%d-eko%g", a, L, N, roots, eko))
 outdir = mkpath(abspath(opt("out", joinpath(@__DIR__, "..", "output", name))))
 
@@ -78,6 +85,7 @@ setup = Dict{String,Any}("a" => Float64(a), "M" => Float64(M), "eps" => Float64(
                          "roots" => roots, "radii" => Float64.(radii), "levels" => levels,
                          "h_min" => Float64(h_min), "q" => q, "cfl" => Float64(cfl),
                          "eps_KO" => Float64(eko), "M_irr_kerr" => M_irr_kerr,
+                         "backend" => string(nameof(typeof(backend))),
                          "options" => join(ARGS, " "))
 sw = SimWatchWriter(outdir; name=name, code="TreeBSSN")
 simwatch_update!(sw; force=true, status="starting", time_end=Float64(t_end), time_unit="M",
@@ -125,7 +133,7 @@ end
 out = try
     evolve!(T, case; forest=forest, q=q, ops=Operators(prolongation=q + 2,
                                                          restriction=q + 2),
-            t_end=t_end, chunk=chunk, cfl=cfl, observer=observe)
+            t_end=t_end, chunk=chunk, cfl=cfl, observer=observe, backend=backend)
 catch err
     simwatch_finish!(sw; status="failed", message=sprint(showerror, err),
                      time_end=Float64(t_end), time_unit="M", extra=Dict("setup" => setup))

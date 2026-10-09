@@ -13,6 +13,7 @@
 - [Measured results](#measured-results)
 - [The lapse's floor](#the-lapses-floor)
 - [Cost](#cost)
+- [On a GPU](#on-a-gpu)
 - [Differences from McLachlan](#differences-from-mclachlan)
 
 ## What this is
@@ -308,6 +309,35 @@ that is
 `1.3·10⁷ × 4 × 10 240 × 0.7 μs ≈ 3.7·10⁵` thread-seconds, about 100
 thread-hours: 4 hours on a 32-core node, 9 hours on this laptop at full use.
 Carpet's time subcycling would cut it by about 3 (`PLAN.md`).
+
+## On a GPU
+
+TreeBSSN's first device run was `test/gpu_smoke.jl` on one H200 (Symmetry
+cn113, job 572497, CUDA.jl 6.4.2, 2026-10-09). Every kernel compiled for the
+device with no change to `src/`: the right-hand side, the limiter, the
+constraint and error monitors, the Dirichlet hook (which evaluates
+`bssn_from_metric`'s 4×4 inverse per ghost point), and the horizon finder's
+interpolation. The device computes the CPU's numbers:
+
+- one right-hand side of noisy hole data agrees with the scalar CPU kernel
+  to `7.8·10⁻¹⁶` of its maximum;
+- the limiter agrees to `3.6·10⁻¹⁵`;
+- `H` and the error norm agree in all eleven printed digits;
+- `evolve!` to `t = 1/2` (records, a horizon find) agrees in every printed
+  digit, and its final state to `5.6·10⁻¹⁵` of `max|u|`.
+
+The cost, on a 29-block mesh of `32³` (1.0 M points, four levels):
+
+| | ns per point |
+|---|---|
+| the kernel | 5.99 |
+| `bssn_rhs!` | 16.9 |
+| an RK4 step | 69.3 |
+
+The kernel spills, as expected for a load-first body, and is still about 70
+times one Zen 3 core. On this small mesh the ghost fill is two thirds of a
+right-hand side: TreeAMR's fill has a cost per transfer group, not per
+point. The comparison run on one H200 is the next measurement (`PLAN.md`).
 
 ## Differences from McLachlan
 
