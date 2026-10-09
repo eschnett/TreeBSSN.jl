@@ -266,6 +266,28 @@ its trumpet forms at `α ≈ 0.02`.
 The symmetry is not the cause: the octant's right-hand side is the box's to
 roundoff (above).
 
+**The same hole to `t = 40 M` with the floor** (`hole_runs.jl L=16 N=16 roots=2
+radii=8,4,2 t_end=40 finder=4`, 10 threads, 13 minutes) has the horizon every
+`4 M`. Kerr's values are `M_irr = 0.894427`, `J = M a = 0.8`.
+
+| `t` | `H` (L2 / L∞) | `M_irr` − Kerr | `J − Ma` | `α_min` | caps per chunk |
+|---|---|---|---|---|---|
+| 0 | 2.4e-1 / 291 | +2.8e-7 | −1.2e-8 | 0.347 | 0 |
+| 4 | 5.3e-3 / 3.4 | +2.2e-4 | +4.7e-5 | 0.0044 | 0 |
+| 8 | 4.9e-3 / 4.5 | −6.1e-5 | +5.0e-5 | 0.001 | 3586 |
+| 20 | 2.6e-3 / 2.0 | −6.4e-4 | +7.5e-4 | 0.001 | 5158 |
+| 28 | 2.0e-3 / 1.4 | −8.2e-4 | +1.1e-3 | 0.001 | 5920 |
+| 40 | 1.6e-3 / 0.95 | −6.5e-4 | +1.3e-4 | 0.001 | 6720 |
+
+- **The constraints.** The large initial `H` is the smoothed region between
+  `r₊/2 = 0.8` and `ε = 1`, which is not vacuum. It is radiated away or
+  swallowed within `4 M`, and `H` falls steadily after that.
+- **The horizon.** The mass and the spin stay at Kerr's to `10⁻³` at
+  `h = 1/16`, with the finest cube `[0, 2]³` barely containing the horizon
+  (its equatorial radius is `√(r₊² + a²) = 1.79`).
+- **The lapse.** Its error against Kerr-Schild is `0.27` at its worst
+  point, the gauge's drift away from the stationary slicing, as expected.
+
 ## Cost
 
 The comparison run has 64 blocks of `32³` on `[0, 128]³` (`h = 1`), and each

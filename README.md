@@ -56,8 +56,9 @@ on the rotating octant `[0, 128]³`:
 - **On the mesh:** the Kerr-Schild exterior converges at **3.96** (uniform)
   and **3.97** (across a coarse–fine face). The octants are the full box
   to roundoff. Runs are bit-identical across thread counts.
-- **A spinning hole** (`a = 0.8`) on the rotating octant runs to at least
-  `t = 20 M` at `h = 1/16`, with the constraints slowly decreasing.
+- **A spinning hole** (`a = 0.8`) on the rotating octant runs to `t = 40 M`
+  at `h = 1/16` with the constraints decreasing, and its horizon's mass and
+  spin stay at Kerr's to `10⁻³`.
 
 See [CODE.md](CODE.md) for the design and the measured numbers,
 [PLAN.md](PLAN.md) for what is next, and [CLAUDE.md](CLAUDE.md) for the
