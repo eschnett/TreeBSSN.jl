@@ -150,12 +150,11 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
     end
 
     record!(zero(T), zero(T), 0)
-    nchunks = ceilint(t_end / chunk)
+    nchunks = chunk_count(t_end, chunk)
     dt_max = bssn_dt(p; cfl=cfl)
     integ_prev = nothing
     for c in 1:nchunks
-        tstart = min((c - 1) * chunk, t_end)
-        stop = min(c * chunk, t_end)
+        tstart, stop = chunk_bounds(c, nchunks, t_end, chunk)
         stop > tstart || break
         steps = max(1, ceilint((stop - tstart) / dt_max))
         dt = (stop - tstart) / steps

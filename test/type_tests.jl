@@ -32,3 +32,22 @@ end
     w, _ = bssn_enforce(u, BSSNCaps{T}())
     @test all(isfinite, w)
 end
+
+@testset "Chunks are counted without a sliver: T=$T" for T in (Float64, Float32, Float32x2)
+    # A run meant to be a whole number of chunks, where the quotient rounds an
+    # ulp off the integer (`0.33/0.03` is `11.000000000000002` at Float64,
+    # `0.15f0/0.005f0` is `30.000002f0`): `ceilint` gave one chunk more. A
+    # genuine remainder still adds one, and the last chunk ends at `t_end`.
+    @test TreeBSSN.chunk_count(T(33//100), T(3//100)) == 11
+    @test TreeBSSN.chunk_count(T(7//100), T(1//100)) == 7
+    @test TreeBSSN.chunk_count(T(3//20), T(1//200)) == 30
+    @test TreeBSSN.chunk_count(T(1//5), T(1//200)) == 40
+    @test TreeBSSN.chunk_count(T(1//5), T(1//5)) == 1
+    @test TreeBSSN.chunk_count(T(1//5), T(3//40)) == 3
+    @test TreeBSSN.chunk_count(T(1//10), T(1//3)) == 1
+    for (te, ch, n) in ((T(1//5), T(1//200), 40), (T(33//100), T(3//100), 11))
+        @test TreeBSSN.chunk_bounds(n, n, te, ch)[2] === te
+        @test all(c -> TreeBSSN.chunk_bounds(c, n, te, ch)[2] >
+                       TreeBSSN.chunk_bounds(c, n, te, ch)[1], 1:n)
+    end
+end
