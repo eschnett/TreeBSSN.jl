@@ -14,6 +14,7 @@
 - [The lapse's floor](#the-lapses-floor)
 - [Cost](#cost)
 - [On a GPU](#on-a-gpu)
+- [The comparison with TreeGH](#the-comparison-with-treegh)
 - [Differences from McLachlan](#differences-from-mclachlan)
 
 ## What this is
@@ -338,6 +339,95 @@ The kernel spills, as expected for a load-first body, and is still about 70
 times one Zen 3 core. On this small mesh the ghost fill is two thirds of a
 right-hand side: TreeAMR's fill has a cost per transfer group, not per
 point. The comparison run on one H200 is the next measurement (`PLAN.md`).
+
+## The comparison with TreeGH
+
+The comparison run (2026-10-09) is the same hole in both codes: Kerr-Schild
+`M = 1`, `a = 0.8`, on the rotating octant `[0, 128]³` with cubes
+128/64/32/16/8/4, `h = 1 … 1/32`, about 11.3 M points, to `t = 128 M`, each on
+one H200 on Symmetry.
+
+| | TreeBSSN | TreeGH |
+|---|---|---|
+| job | 572498 (and 572524 with shells) | 572496 |
+| interior | smoothing `ε = 1`, `α_min = 10⁻³` | `:damped`, `r_0 = 0.95`, `r_1 = 1.34` |
+| `ε_KO`, step | `0.2`, `dt = 0.4 h` (10 240 steps) | `0.5`, `dt = 0.5 h/√3` (14 208) |
+| wall time | 70 min (32 s/M) | 100 min (45–52 s/M) |
+
+On 64 Zen 3 cores the two ran at 430 and 495 s/M, so the GPU is about 13×
+and 10×. Each GPU run agrees with its CPU run in every printed digit
+where both exist (BSSN to `t = 4`, TreeGH at `t = 1, 2`).
+
+**The constraints, point-weighted, in TreeGH's shells** (`shells.csv` beside
+`octant.csv`), `ℋ` L2:
+
+| `t` | | [1.34, 1.79) | [1.79, 2.25) | [2.25, 3) | [3, 5) | [5, 8) | [8, ∞) |
+|---|---|---|---|---|---|---|---|
+| 8 | GH | 4.0e-3 | 7.5e-5 | 9.6e-7 | 2.1e-8 | 5.5e-9 | 6.8e-10 |
+| 8 | BSSN | 1.9e-5 | 1.5e-6 | 7.1e-7 | 1.0e-5 | 7.1e-8 | 1.0e-8 |
+| 32 | GH | 4.0e-3 | 7.6e-5 | 4.4e-7 | 2.7e-8 | 6.1e-9 | 1.0e-9 |
+| 32 | BSSN | 8.2e-5 | 1.2e-6 | 2.4e-7 | 1.4e-7 | 7.0e-8 | 1.0e-8 |
+| 64 | GH | 4.0e-3 | 7.6e-5 | 4.5e-7 | 3.6e-8 | 7.2e-9 | 7.4e-10 |
+| 64 | BSSN | 1.0e-4 | 3.9e-6 | 1.7e-6 | 4.8e-7 | 1.2e-7 | 1.4e-8 |
+| 96 | GH | 4.0e-3 | 7.6e-5 | 4.5e-7 | 3.7e-8 | 7.4e-9 | 7.7e-10 |
+| 96 | BSSN | 2.6e-4 | 8.7e-5 | 3.6e-5 | 1.0e-5 | 2.0e-6 | 1.5e-7 |
+| 128 | GH | 3.9e-3 | 7.6e-5 | 4.5e-7 | 3.7e-8 | 7.5e-9 | 7.9e-10 |
+| 128 | BSSN | 1.5e-2 | 4.8e-3 | 1.7e-3 | 4.0e-4 | 7.3e-5 | 4.4e-6 |
+
+and `ℳ` (the largest component) L2:
+
+| `t` | | [1.34, 1.79) | [1.79, 2.25) | [2.25, 3) | [3, 5) | [5, 8) | [8, ∞) |
+|---|---|---|---|---|---|---|---|
+| 32 | GH | 1.9e-3 | 4.5e-5 | 1.9e-7 | 9.6e-9 | 1.6e-9 | 4.9e-10 |
+| 32 | BSSN | 2.1e-4 | 8.3e-6 | 3.7e-6 | 1.3e-6 | 4.2e-7 | 4.1e-8 |
+| 64 | GH | 1.9e-3 | 4.5e-5 | 2.0e-7 | 1.2e-8 | 1.7e-9 | 1.6e-10 |
+| 64 | BSSN | 4.7e-4 | 1.9e-4 | 8.9e-5 | 3.2e-5 | 9.9e-6 | 1.3e-6 |
+| 96 | BSSN | 1.5e-2 | 6.0e-3 | 2.7e-3 | 9.8e-4 | 2.7e-4 | 3.7e-5 |
+| 128 | BSSN | 5.6e-1 | 2.2e-1 | 1.0e-1 | 3.5e-2 | 1.1e-2 | 1.2e-3 |
+
+(GH's `ℳ` is the same at 96 and 128 as at 64.)
+
+**The horizon** (Kerr's `M_irr = 0.894427`, `J = 0.8`):
+
+| `t` | GH `M_irr` − Kerr | GH `J − Ma` | BSSN `M_irr` − Kerr | BSSN `J − Ma` |
+|---|---|---|---|---|
+| 0 | +5e-9 | +6e-7 | +5e-9 | −2e-9 |
+| 32 | −2e-8 | +1.8e-5 | −1.4e-6 | +1.0e-6 |
+| 64 | −5.5e-7 | +2.1e-5 | +8.1e-6 | −2.1e-5 |
+| 96 | −1.3e-6 | +2.4e-5 | −2.3e-5 | +1.3e-5 |
+| 112 | −1.6e-6 | +2.5e-5 | −2.7e-4 | +3.6e-4 |
+| 128 | −2.0e-6 | +2.7e-5 | −8.6e-3 | +1.1e-2 |
+
+**What the numbers say.**
+
+- **Until `t ≈ 60` the two are comparable, with different strengths.**
+  - BSSN is far better next to and just outside the horizon: about 50×
+    lower in [1.34, 1.79) and 60× lower in [1.79, 2.25). GH pays for its
+    damping layer there.
+  - GH is better farther out: 5–60× lower beyond `r = 2.25`. BSSN carries
+    its gauge dynamics outward, including the transient at `t ≈ 8` visible
+    in [3, 5).
+  - Both horizons are at Kerr's to `10⁻⁵`.
+- **GH is stationary from `t ≈ 8` to the end, to three digits in every
+  shell.**
+- **BSSN has a growing mode.**
+  - It is visible in `ℳ` from `t ≈ 30`, outside the horizon too, with an
+    e-folding time of about 10 M after `t ≈ 60` and 19 M before.
+  - It is largest at the hole and falls off outward with the same growth
+    rate in every shell and on every level (`levels.csv`), so it is not the
+    outer boundary.
+  - It reaches the horizon's mass and spin at `t ≈ 100` and makes them
+    1 % wrong by `t = 128`.
+  - The caps applied per chunk rise with it, from 1.1·10⁴ at `t = 80` to
+    3.6·10⁴ at `t = 128`.
+  - The small hole (`h = 1/16`, `[0, 16]³`) did not show it to `t = 40`; the
+    comparison run's `ℳ` was still falling at `t = 40` too.
+- **The cause is open** (`PLAN.md`). The candidates are:
+  - the `A` equation's `Adv[α]/(fα)` term at the lapse floor;
+  - the floor and caps themselves, which change the equations wherever they
+    act;
+  - the dissipation (`0.2` against GH's `0.5`);
+  - the gauge's damping parameters `α_driver`, `η`.
 
 ## Differences from McLachlan
 
