@@ -554,6 +554,57 @@ Neither formulation is the cause, then. The mode is common to both, and the
 remaining candidates are the ones listed for BSSN: the lapse floor with the
 `A` equation's `Adv[α]/(fα)`, the caps, the dissipation, `α_driver` and `η`.
 
+### The growing mode under five changes (added 2026-10-10)
+
+Ten runs (Symmetry jobs 572688–572697, one H200 each) use the comparison
+hole and mesh, with one change each, in both formulations (`output/`,
+`variants_table.py`). The table gives `M` (L2, largest component) in
+[2.25, 3) at `t = 32`, its growth factor from `t = 64` to `t = 96`, how long
+the run lasted, and the last horizon (`M_irr` − Kerr, `J − Ma`):
+
+| run | `M`, t = 32 | ×, 64 → 96 | end | horizon at end |
+|---|---|---|---|---|
+| BSSN, base | 3.7e-6 | 31 | 128 | −8.6e-3, +1.1e-2 |
+| Z4c, base | 3.5e-6 | 20 | NaN at 109 | −6.1e-5, +5.1e-5 (t = 108) |
+| BSSN, `α_driver = 0` | 1.1e-5 | 24 | 128 | −1.2e-2, +1.5e-2 |
+| Z4c, `α_driver = 0` | 1.1e-5 | 15 | 128 | −5.8e-4, +9.1e-4 |
+| BSSN, `ε_KO = 0.5` | 3.8e-6 | 31 | NaN at 115 | −2.1e-4, +2.1e-4 (t = 112) |
+| Z4c, `ε_KO = 0.5` | 3.7e-6 | — | NaN at 93 | −8.1e-5, +7.3e-5 (t = 92) |
+| BSSN, `η = 2` | 1.6e-6 | 24 | NaN at 128 | −2.7e-4, +4.1e-4 (t = 124) |
+| Z4c, `η = 2` | 1.5e-6 | 16 | NaN at 102 | −6.8e-5, +5.6e-5 (t = 100) |
+| BSSN, `α_min = 10⁻²` | — | — | NaN at 16 | — |
+| Z4c, `α_min = 10⁻²` | — | — | NaN at 5 | — |
+| BSSN, `h = 1/16` | 5.8e-5 | 19 | NaN at 109 | −1.2e-2, +1.7e-2 (t = 108) |
+| Z4c, `h = 1/16` | 6.4e-5 | — | NaN at 86 | −6.7e-3, +5.6e-3 (t = 84) |
+
+- **No change removes the mode.** Every run that lasts shows it, with an
+  e-folding time of 9–12 M.
+- **What changes its amplitude or rate:**
+  - `η = 2` lowers its amplitude about 2.5× and its rate a little;
+  - `α_driver = 0` slows it most, ×15 in Z4c, and only that Z4c run
+    reaches `t = 128`;
+  - more dissipation changes nothing but the crash time;
+  - a higher lapse floor is much worse.
+- **It is a continuum mode, seeded by truncation error.** Halving the
+  spacing lowers its amplitude at `t = 32` by 16 (5.8e-5 → 3.7e-6, order 4)
+  and leaves its rate as it was (×19 against ×31 over the same interval, the
+  coarser run already near its crash).
+- **It lives in the constraints, not in the state.** In [2.25, 3) the lapse's
+  error stays at 2.4e-5 and the state's at about 2e-3 from `t = 32` to
+  `t = 96`, while `M` grows by 700.
+
+The open question is what in this system admits a growing
+constraint-violating mode that TreeGH's does not. The candidates:
+- the fully advected, `fixAdvectionTerms` gauge;
+- the lapse floor's region deep inside;
+- the smoothed interior's source, which is not vacuum.
+
+The next tests that would separate them:
+- the same hole with McLachlan's un-advected gauge (as
+  `~/Cactus/par/ks-mclachlan.par` is written);
+- a larger smoothing radius;
+- a run whose exterior box excludes the hole altogether.
+
 ## Differences from McLachlan
 
 - **The gauge.** Fully advected with `fixAdvectionTerms` (see above), and
