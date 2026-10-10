@@ -25,20 +25,32 @@ function state_partition(U::FieldSet{T,D}, u) where {T,D}
 end
 
 """
-    bssn_enforce_kernel!(u, diag, caps)
+    bssn_enforce_kernel!(u, diag, formulation, caps, ::Val{N})
 
-[`bssn_enforce`](@ref) at every owned point of the state array `u`, in place,
+[`state_enforce`](@ref) at every owned point of the state array `u`, in place,
 adding what it did to the `diag` slots `DIAG_RESET` and `DIAG_CAPPED`.
 """
-@kernel function bssn_enforce_kernel!(u, diag, caps)
+@kernel function bssn_enforce_kernel!(u, diag, form, caps, ::Val{N}) where {N}
     I = @index(Global, NTuple)
     b = I[4]
     T = eltype(u)
-    v0 = SVector{NV,T}(@ntuple 25 v -> (@inbounds u[I[1], I[2], I[3], v, b]))
-    w, flags = bssn_enforce(v0, caps)
-    @nexprs 25 v -> (@inbounds u[I[1], I[2], I[3], v, b] = w[v])
+    v0 = _point_load(T, Val(N), u, I)
+    w, flags = state_enforce(form, v0, caps)
+    _point_store!(u, I, w, Val(N))
     @inbounds diag[I[1], I[2], I[3], DIAG_RESET, b] += T(flags.reset)
     @inbounds diag[I[1], I[2], I[3], DIAG_CAPPED, b] += T(flags.capped)
+end
+
+# The `N` variables of state-layout point `I = (i, j, k, b)`, read and written:
+# `@ntuple N` for a type-parameter `N`.
+@generated function _point_load(::Type{T}, ::Val{N}, u, I) where {T,N}
+    ex = [:(@inbounds u[I[1], I[2], I[3], $v, I[4]]) for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), :(SVector{$N,T}($(ex...))))
+end
+
+@generated function _point_store!(u, I, w, ::Val{N}) where {N}
+    body = [:(@inbounds u[I[1], I[2], I[3], $v, I[4]] = w[$v]) for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), body..., :(nothing))
 end
 
 """
@@ -53,7 +65,8 @@ the same set of states). It is the only place the state is written outside the
 integrator's own arithmetic.
 """
 function bssn_limiter!(u, integrator, p, t)
-    map_blocks!(bssn_enforce_kernel!, p.U, statearray(u, p.U), p.diag.work, p.case.caps)
+    map_blocks!(bssn_enforce_kernel!, p.U, statearray(u, p.U), p.diag.work,
+                p.case.formulation, p.case.caps, p.valN)
     return nothing
 end
 

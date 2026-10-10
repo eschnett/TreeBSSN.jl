@@ -13,8 +13,9 @@ const OPS = Operators(prolongation=Q + 2, restriction=Q + 2)
 function bssn_setup(::Type{T}, case, forest; q=Q, ops=Operators(prolongation=q + 2,
                                                                  restriction=q + 2),
                     simd_width=nothing) where {T}
-    U = FieldSet{T}(forest, NV; G=q ÷ 2 + 1, centering=vertexcentered(3),
-                    parity=state_parity(forest), rotation=state_rotation(forest))
+    N = nvars(case.formulation)
+    U = FieldSet{T}(forest, N; G=q ÷ 2 + 1, centering=vertexcentered(3),
+                    parity=state_parity(forest, N), rotation=state_rotation(forest, N))
     p = BSSNProblem(U, GhostSchedule(U, ops), case; q=q, simd_width=simd_width)
     fill_exact!(U, case, zero(T))
     u = statevector(U)
@@ -40,6 +41,7 @@ end
 
 # The Kerr-Schild exterior box the convergence tests run on: smooth,
 # stationary, and Dirichlet on every face.
-ks_box_case(::Type{T}=Float64; ε_KO=T(1) / T(5)) where {T} =
+ks_box_case(::Type{T}=Float64; ε_KO=T(1) / T(5), formulation=BSSN()) where {T} =
     kerr_schild_box_case(T; M=1, a=T(3) / T(5),
-                         box=((T(3), T(5)), (T(3), T(5)), (T(3), T(5))), ε_KO=ε_KO)
+                         box=((T(3), T(5)), (T(3), T(5)), (T(3), T(5))), ε_KO=ε_KO,
+                         formulation=formulation)

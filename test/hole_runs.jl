@@ -11,8 +11,11 @@
 #   t_end=128 chunk=1 cfl=2/5 q=4   the run
 #   eko=1/5                         the Kreiss–Oliger amplitude
 #   alpha_driver=1 eta=1 f=2 C=3/4  the gauge
+#   formulation=bssn|z4c            BSSN, or Z4c (Hilditch et al. 2013) with the
+#   kappa1=1/50 kappa2=0            damping parameters κ₁, κ₂
 #   alpha_min=1e-3 phi_max=Inf ...  the caps: alpha_min alpha_max phi_max K_max
-#                                   At_max Xt_max A_max beta_max B_max
+#                                   At_max Xt_max A_max beta_max B_max chi_min
+#                                   Theta_max
 #   finder=4 horizon_N=16           the horizon every `finder` records (0: never)
 #   backend=cpu|cuda                cuda needs CUDA in the active environment
 #   shells=1.789,9/4,3,5,8          the radii of the shells whose norms go into
@@ -58,9 +61,12 @@ gauge = BSSNGauge{T}(; f=rat(opt("f", "2")), α_driver=rat(opt("alpha_driver", "
                      C=rat(opt("C", "3/4")), η=rat(opt("eta", "1")))
 capkeys = ("alpha_min" => :α_min, "alpha_max" => :α_max, "phi_max" => :φ_max,
            "K_max" => :K_max, "At_max" => :At_max, "Xt_max" => :Xt_max,
-           "A_max" => :A_max, "beta_max" => :β_max, "B_max" => :B_max)
+           "A_max" => :A_max, "beta_max" => :β_max, "B_max" => :B_max,
+           "chi_min" => :χ_min, "Theta_max" => :Θ_max)
 caps = BSSNCaps{T}(; α_min=T(1) / T(1000),
                    (s => T(rat(OPTIONS[k])) for (k, s) in capkeys if haskey(OPTIONS, k))...)
+formulation = opt("formulation", "bssn") == "z4c" ?
+              Z4c{T}(; κ1=rat(opt("kappa1", "1/50")), κ2=rat(opt("kappa2", "0"))) : BSSN()
 finder = parse(Int, opt("finder", "4"))
 backend = if opt("backend", "cpu") == "cuda"
     @eval using CUDA
@@ -72,7 +78,7 @@ name = opt("name", @sprintf("a%g-L%g-N%d-r%d-eko%g", a, L, N, roots, eko))
 outdir = mkpath(abspath(opt("out", joinpath(@__DIR__, "..", "output", name))))
 
 case = hole_case(T; M=M, a=a, ε=ε, halfwidth=L, octant=symmetry === :none ? false : symmetry,
-                 ε_KO=eko, gauge=gauge, caps=caps, chunk=chunk,
+                 ε_KO=eko, gauge=gauge, caps=caps, chunk=chunk, formulation=formulation,
                  horizon=finder > 0 ? Horizon(T; every=finder,
                                              N=parse(Int, opt("horizon_N", "16"))) : nothing)
 forest = hole_forest(T, case; N=N, roots=roots, radii=radii)
@@ -91,6 +97,7 @@ setup = Dict{String,Any}("a" => Float64(a), "M" => Float64(M), "eps" => Float64(
                          "h_min" => Float64(h_min), "q" => q, "cfl" => Float64(cfl),
                          "eps_KO" => Float64(eko), "M_irr_kerr" => M_irr_kerr,
                          "backend" => string(nameof(typeof(backend))),
+                         "formulation" => string(nameof(typeof(formulation))),
                          "options" => join(ARGS, " "))
 sw = SimWatchWriter(outdir; name=name, code="TreeBSSN")
 simwatch_update!(sw; force=true, status="starting", time_end=Float64(t_end), time_unit="M",
@@ -102,7 +109,7 @@ shell_r = haskey(OPTIONS, "shells") ? [T(rat(x)) for x in split(OPTIONS["shells"
           T[r_eq, 9 // 4, 3, 5, 8]
 shell_edges = vcat([T(rat(opt("shell_in", "67/50")))], shell_r, [T(Inf)])
 shells_csv = open(joinpath(outdir, "shells.csv"), "w")
-println(shells_csv, "t,r_lo,r_hi,points,ham_l2,ham_linf,mom_l2,mom_linf,gam_l2,err_l2,err_linf,alpha_l2,alpha_linf")
+println(shells_csv, "t,r_lo,r_hi,points,ham_l2,ham_linf,mom_l2,mom_linf,gam_l2,err_l2,err_linf,alpha_l2,alpha_linf,theta_l2,theta_linf")
 flush(shells_csv)
 
 # Point-weighted norms per shell, as TreeGeneralizedHarmonic's octant_runs.jl
@@ -134,15 +141,16 @@ function shell_rows(p, t, u)
                                                     shell_edges[i + 1], n, c.ham_l2,
                                                     c.ham_linf, maximum(c.mom_l2),
                                                     maximum(c.mom_linf), maximum(c.gam_l2),
-                                                    e.l2, e.linf, α.l2, α.linf)), ","))
+                                                    e.l2, e.linf, α.l2, α.linf,
+                                                    c.theta_l2, c.theta_linf)), ","))
     end
     flush(shells_csv)
     return nothing
 end
 
 const COLUMNS = (:t, :dt, :steps, :ham_l2, :ham_linf, :mom_l2, :mom_linf, :gam_l2,
-                 :gam_linf, :err_l2, :err_linf, :alpha_l2, :alpha_linf, :α_min, :φ_max,
-                 :K_max, :resets, :capped, :area, :M_irr, :J, :M_ch, :r_min, :r_max, :wall)
+                 :gam_linf, :err_l2, :err_linf, :alpha_l2, :alpha_linf, :theta_l2,
+                 :theta_linf, :α_min, :φ_max, :χ_min, :K_max, :resets, :capped, :area, :M_irr, :J, :M_ch, :r_min, :r_max, :wall)
 csv = open(joinpath(outdir, "record.csv"), "w")
 println(csv, join(string.(COLUMNS), ","))
 flush(csv)
@@ -158,9 +166,11 @@ function observe(p, t, u, row)
     flush(csv)
     hz = row.M_irr === nothing ? "" :
          @sprintf("  M_irr−Kerr %+.2e  J−Ma %+.2e", row.M_irr - M_irr_kerr, row.J - M * a)
-    msg = @sprintf("t=%.2f H %.2e/%.2e M %.2e Γ %.2e err %.2e α_err %.2e α_min %.2e φ %.2f K %.1f caps %d%s",
+    conf = row.φ_max === nothing ? @sprintf("Θ %.2e χ_min %.2e", row.theta_l2, row.χ_min) :
+           @sprintf("φ %.2f", row.φ_max)
+    msg = @sprintf("t=%.2f H %.2e/%.2e M %.2e Γ %.2e err %.2e α_err %.2e α_min %.2e %s K %.1f caps %d%s",
                    t, row.ham_l2, row.ham_linf, row.mom_l2, row.gam_l2, row.err_l2,
-                   row.alpha_linf, row.α_min, row.φ_max, row.K_max, row.capped, hz)
+                   row.alpha_linf, row.α_min, conf, row.K_max, row.capped, hz)
     row.finite || (msg = "non-finite values: " * msg)
     println(msg, @sprintf("  [%.0f s]", row.wall))
     flush(stdout)

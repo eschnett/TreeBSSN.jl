@@ -25,9 +25,10 @@ function forest_levels(forest::Forest)
 end
 
 """
-    state_extrema(p::BSSNProblem, u) -> (; α_min, φ_max, K_max, finite)
+    state_extrema(p::BSSNProblem, u) -> (; α_min, φ_max, χ_min, K_max, finite)
 
-The lapse's minimum, the largest `|φ|` and `|K|` over every owned point, and
+The lapse's minimum, BSSN's largest `|φ|` or Z4c's smallest `χ` (the other
+`nothing`), the largest `|K|` (Z4c: `|K̂|`) over every owned point, and
 whether every value of `u` is finite — the puncture's health at a glance,
 reduced by TreeAMR's `mesh_mapreduce` so that it does not depend on the thread
 count.
@@ -35,11 +36,13 @@ count.
 function state_extrema(p::BSSNProblem{T}, u) where {T}
     big = T(Inf)
     α_min = mesh_mapreduce(identity, min, big, p.U, u; vars=IALPHA)
-    φ_max = mesh_mapreduce(abs, max, zero(T), p.U, u; vars=IPHI)
+    z4c = p.case.formulation isa Z4c
+    φ_max = z4c ? nothing : mesh_mapreduce(abs, max, zero(T), p.U, u; vars=IPHI)
+    χ_min = z4c ? mesh_mapreduce(identity, min, big, p.U, u; vars=ICHI) : nothing
     K_max = mesh_mapreduce(abs, max, zero(T), p.U, u; vars=ITRK)
     nonfinite = mesh_mapreduce(x -> isfinite(x) ? zero(T) : one(T), +, zero(T), p.U, u;
                                weight=k -> one(T))
-    return (; α_min, φ_max, K_max, finite=iszero(nonfinite))
+    return (; α_min, φ_max, χ_min, K_max, finite=iszero(nonfinite))
 end
 
 # The observer with the chunk's record row if it takes one.
@@ -63,7 +66,8 @@ every chunk, each a `NamedTuple` of `Float64`s and counts —
 - `err_l2`, `err_linf`, `alpha_l2`, `alpha_linf`, the error against the
   background (the gauge is not the background's inside the horizon, nor, after
   the gauge transient passes, outside it: the lapse drifts);
-- `α_min`, `φ_max`, `K_max`, `finite`, and the limiter's `resets` and `capped`
+- `α_min`, `φ_max` (BSSN) or `χ_min` (Z4c), `K_max`, `finite`, `theta_l2` and
+  `theta_linf` (Z4c's `Θ`, zero for BSSN), and the limiter's `resets` and `capped`
   over the chunk;
 - at the horizon cadence (the case's [`Horizon`](@ref), or `horizon_every`
   records), `horizon_success`, `area`, `M_irr`, `J`, `M_ch`, `r_min`, `r_mean`,
@@ -84,8 +88,9 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
         "chunk must be positive, got $chunk: it is the cadence the record is " *
         "written at. The case carries one; pass it here if the case does not."))
     G = q ÷ 2 + 1
-    U = FieldSet{T}(forest, NV; G=G, centering=vertexcentered(3),
-                    parity=state_parity(forest), rotation=state_rotation(forest),
+    N = nvars(case.formulation)
+    U = FieldSet{T}(forest, N; G=G, centering=vertexcentered(3),
+                    parity=state_parity(forest, N), rotation=state_rotation(forest, N),
                     backend=backend)
     schedule = GhostSchedule(U, ops)
     fill_exact!(U, case, zero(T))
@@ -139,7 +144,10 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
                mom_l2=R(maximum(c.mom_l2)), mom_linf=R(maximum(c.mom_linf)),
                gam_l2=R(maximum(c.gam_l2)), gam_linf=R(maximum(c.gam_linf)),
                err_l2=R(e.err_l2), err_linf=R(e.err_linf), alpha_l2=R(e.alpha_l2),
-               alpha_linf=R(e.alpha_linf), α_min=R(ex.α_min), φ_max=R(ex.φ_max),
+               alpha_linf=R(e.alpha_linf), α_min=R(ex.α_min),
+               φ_max=ex.φ_max === nothing ? nothing : R(ex.φ_max),
+               χ_min=ex.χ_min === nothing ? nothing : R(ex.χ_min),
+               theta_l2=R(c.theta_l2), theta_linf=R(c.theta_linf),
                K_max=R(ex.K_max), finite=ex.finite, resets=R(lc.resets),
                capped=R(lc.capped), hrow..., nblocks=nleaves(forest),
                levels=forest_levels(forest), h=R(minimum_spacing(T, forest)),

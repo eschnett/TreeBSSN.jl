@@ -21,7 +21,8 @@ function dirichlet(case::BSSNCase{T}, t) where {T}
     bg = case.background
     gauge = case.gauge
     tt = T(t)
-    return CellBoundary(AllVariables((x, δ) -> Tuple(bssn_state(bg, gauge, tt, x))))
+    f = case.formulation
+    return CellBoundary(AllVariables((x, δ) -> Tuple(exact_state(f, bg, gauge, tt, x))))
 end
 
 """
@@ -36,15 +37,15 @@ has_outer_face(case::BSSNCase) =
 
 # --- the variables' tensor types ------------------------------------------------------
 #
-# What a variable is under a reflection or a rotation: a scalar (`φ`, `K`, `α`,
-# `A`), a component `i` of a vector (`Γ̃^i`, `β^i`, `B^i`), or a component
+# What a variable is under a reflection or a rotation: a scalar (`φ` or `χ`,
+# `K` or `K̂`, `α`, `A`, Z4c's `Θ`), a component `i` of a vector (`Γ̃^i`, `β^i`, `B^i`), or a component
 # `(i, j)` of a symmetric tensor (`γ̃_ij`, `Ã_ij`). Under an orthogonal map a
 # contravariant and a covariant index transform alike, so that is all there is
 # to know.
 
 function _variable_indices(v::Integer)
-    1 ≤ v ≤ NV || throw(ArgumentError("there is no variable $v of $NV"))
-    (v == IPHI || v == ITRK || v == IALPHA || v == IA) && return ()
+    1 ≤ v ≤ NV + 1 || throw(ArgumentError("there is no variable $v of $(NV + 1)"))
+    (v == IPHI || v == ITRK || v == IALPHA || v == IA || v == ITHETA) && return ()
     for (o, n) in ((OGT, 6), (OAT, 6))
         if o < v ≤ o + n
             s = v - o
@@ -74,18 +75,18 @@ end
 _reflects(forest) = any(r -> r[1] || r[2], forest.reflecting)
 
 """
-    state_parity(forest) -> Vector or nothing
+    state_parity(forest, nvars = 25) -> Vector or nothing
 
-The parities of the 25 variables under TreeAMR's mirrors, the `parity` keyword
+The parities of the `nvars` variables (25 for BSSN, 26 for Z4c) under TreeAMR's mirrors, the `parity` keyword
 of a `FieldSet` over `forest`: a component is `OddParity` across the plane
 `x^d = 0` exactly when the index `d` occurs an odd number of times in it, so
 `β^x` and `γ̃_xy` are odd in `x`, and the scalars and `γ̃_xx` even everywhere.
 `nothing` over a forest without a reflecting face.
 """
-function state_parity(forest)
+function state_parity(forest, nvars::Integer=NV)
     _reflects(forest) || return nothing
     return [ntuple(d -> isodd(count(==(d), _variable_indices(v))) ? OddParity :
-                        EvenParity, Val(3)) for v in 1:NV]
+                        EvenParity, Val(3)) for v in 1:nvars]
 end
 
 """
@@ -99,9 +100,9 @@ even_parity(forest, nvars::Integer) =
     _reflects(forest) ? fill(ntuple(_ -> EvenParity, Val(3)), Int(nvars)) : nothing
 
 """
-    state_rotation(forest) -> Vector{Int} or nothing
+    state_rotation(forest, nvars = 25) -> Vector{Int} or nothing
 
-How the 25 variables turn under the quarter turn of TreeAMR's rotating seam,
+How the `nvars` variables turn under the quarter turn of TreeAMR's rotating seam,
 the `rotation` keyword of a `FieldSet` over `forest`: variable `v` at `Rp` is
 `sign(r[v])` times variable `abs(r[v])` at `p`. The turn `R` takes `e_{d1}` to
 `e_{d2}` and `e_{d2}` to `−e_{d1}`, and a tensor turns index by index: the
@@ -110,12 +111,12 @@ is plus `d1`. With the seam `(1, 2)`, `β^x` turns into `−β^y`, `β^y` into
 `β^x`, `γ̃_xx` and `γ̃_yy` into each other and `γ̃_xy` into `−γ̃_xy`. `nothing`
 over a forest without a seam.
 """
-function state_rotation(forest)
+function state_rotation(forest, nvars::Integer=NV)
     seam = seam_dims(forest)
     seam === nothing && return nothing
     d1, d2 = seam
     turn(a) = a == d1 ? (d2, -1) : a == d2 ? (d1, 1) : (a, 1)
-    return map(1:NV) do v
+    return map(1:nvars) do v
         idx = _variable_indices(v)
         turned = map(turn, idx)
         sgn = prod(last, turned; init=1)

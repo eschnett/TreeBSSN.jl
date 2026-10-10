@@ -4,6 +4,7 @@
 
 - [What this is](#what-this-is)
 - [The equations](#the-equations)
+- [Z4c](#z4c)
 - [The smoothed hole](#the-smoothed-hole)
 - [Discretization](#discretization)
 - [The limiter and the caps](#the-limiter-and-the-caps)
@@ -93,6 +94,81 @@ Stationarity holds in the continuum and outside the smoothed region only.
 
 `H` is the ADM Hamiltonian constraint `R + K² − K_ijK^ij`, the same functional
 TreeGH's ADM monitor computes.
+
+## Z4c
+
+Z4c is the second formulation (`Z4c()`, `formulation = Z4c()` on a case, added
+2026-10-10). It is Hilditch et al., "Compact binary evolutions with the Z4c
+formulation", PRD 88, 084057 (2013), arXiv:1212.2901, eqs. (1)–(16), in the
+form SpacetimeX's `Z4c` thorn implements it
+(`~/Cactus/arrangements/SpacetimeX/Z4c/src/z4c_vars.hxx`; the two agree term
+by term). It was added because BSSN does not damp the constraints, and the
+comparison run found a growing mode (below).
+
+**Variables.** The BSSN layout, two slots reinterpreted and one appended:
+
+| slot | BSSN | Z4c |
+|---|---|---|
+| 1 | `φ` | `χ = γ^{−1/3}` |
+| 8 | `K` | `K̂ = K − 2Θ` |
+| 26 | — | `Θ` |
+
+Every other offset is shared, so the stencils, the gauge, the limiter, the
+boundaries, the horizon finder, the driver and the GPU path are the same code.
+The kernels take the variable count `N` (25 or 26) as a `Val` and write the
+loads and stores out with generated functions, so that no closure reaches a
+device.
+
+**The equations.** With `K = K̂ + 2Θ` and `Γ̃_d^i = γ̃^{jk}Γ̃^i_jk`
+(`z4c_rhs_point`), each plus `Adv[u]`:
+
+    ∂ₜχ    = ⅔ χ (αK − ∂_kβ^k)
+    ∂ₜγ̃_ij = as BSSN
+    dotK̂   = −D^iD_iα + α(Ã_ijÃ^ij + ⅓K²) + α κ₁(1 − κ₂) Θ
+    ∂ₜÃ_ij = χ [−D_iD_jα + α R_ij]^TF + α(K Ã_ij − 2Ã_ikÃ^k_j) + (β terms as BSSN)
+    dotΓ̃^i = −2Ã^ij∂_jα + 2α(Γ̃^i_jkÃ^jk − (3/2χ) Ã^ij∂_jχ − ⅓ γ̃^ij ∂_j(2K̂ + Θ))
+             + (β terms as BSSN, with Γ̃_d) − 2α κ₁ (Γ̃^i − Γ̃_d^i)
+    ∂ₜΘ    = ½ α (R − Ã_ijÃ^ij + ⅔K²) − α κ₁(2 + κ₂) Θ
+
+- **Curvature.** `R_ij = R̃_ij + R^χ_ij`: `R̃_ij` is BSSN's (`conformal_ricci`)
+  and `R^χ_ij` is the paper's eq. (8).
+- **The gauge.** It is BSSN's (`BSSNGauge`), with `A` following `K̂`:
+  `∂ₜA = dotK̂ + Adv[K̂] − α_driver (A − Adv[α]/(fαⁿ))`.
+  - So exact Kerr-Schild data (`Θ = 0`, `Γ̃ = Γ̃_d`) are a fixed point of all
+    26 equations.
+  - The paper's own gauge is the integrated Γ-driver without `B^i`, which
+    does not keep Kerr-Schild stationary.
+  - The damping parameters default to the paper's `κ₁ = 0.02`, `κ₂ = 0`.
+- **The constraints** are normalized as BSSN's, which are the ADM ones:
+  - `H = R − ÃÃ + ⅔K²`;
+  - `M_i = γ̃^{jk}(D̃_kÃ_ij − (3/2χ) Ã_ij ∂_kχ) − ⅔∂_i K`;
+  - `Θ` in `DIAG_THETA`.
+
+  The paper's `M̃^i` is `γ̃^{ij}M_j`.
+- **The limiter.** It floors `χ` at `χ_min = 10⁻¹⁰` (SpacetimeX's
+  `chi_floor`) and caps `|Θ|` at `Θ_max`.
+
+**Validated** (`pointwise_tests.jl`, `convergence_tests.jl`), all with the
+derivatives from automatic differentiation:
+- **Fixed point:** Kerr-Schild (plain `a = 0.6`; smoothed `a = 0.8` and `0`
+  outside `ε`) is a fixed point of all 26 equations to `2·10⁻¹⁵`, and every
+  constraint vanishes.
+- **Boosted hole:** for the boosted, rotated `a = 0.7` hole, the field
+  equations, `Θ`'s included, equal `∂ₜ` to `2·10⁻¹⁶`.
+- **The BSSN limit.** With `Θ = 0` and `κ₁ = 0`, Z4c's right-hand side is
+  BSSN's on random states, slot for slot, to `7·10⁻¹⁶`, with
+  `∂ₜχ = −4χ ∂ₜφ`, and so are `H` and `M_i`. This ties the 26 equations to the
+  25 validated ones independently of any solution.
+- **On the mesh.** The Kerr-Schild exterior converges at **3.95**. After the
+  same `t = 1/2` its `H` is 6× lower than BSSN's (2.1e-7 against 1.4e-6 at
+  `h = 1/8`), converging at 3.64 against BSSN's 2.67. `Θ` damps the layer the
+  Dirichlet faces make.
+- **Damping.** A pure `Θ` bump (`K̂` lowered by `2Θ`, so that `H` is
+  unchanged) at `κ₁ = 2` is 0.21 of its `κ₁ = 0` evolution at `t = 1/2`. The
+  rate `2ακ₁` predicts 0.17. `H` is damped too: 1.3e-5 against 9.0e-5.
+- **Other checks:** the octant equals the box, the lanes equal the scalar
+  kernel, and a `t = 2` hole on the rotating octant evolves with its horizon
+  at Kerr's. Runs are bit-identical across thread counts.
 
 ## The smoothed hole
 
