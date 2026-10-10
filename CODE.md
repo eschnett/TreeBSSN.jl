@@ -593,6 +593,25 @@ the run lasted, and the last horizon (`M_irr` − Kerr, `J − Ma`):
   error stays at 2.4e-5 and the state's at about 2e-3 from `t = 32` to
   `t = 96`, while `M` grows by 700.
 
+**Where it starts** (`levels.csv` of the base runs). Each refinement level
+here is a cube shell: L0 is `[64, 128]`, next to the outer boundary, and L5
+is `[0, 4]`. The momentum constraint first exceeds 10× its minimum at:
+
+| level | BSSN | Z4c |
+|---|---|---|
+| L3, [8, 16] | t ≈ 15 | t ≈ 16 |
+| L2, [16, 32] | t ≈ 27 | t ≈ 28 |
+| L1, [32, 64] | t ≈ 46 | t ≈ 48 |
+| L0, [64, 128] | t ≈ 85 | t ≈ 87 |
+
+- **The source is near the hole.** The onset is a front moving outward at
+  1–1.5, approaching the lapse's gauge speed `√(fα) → √2`. The region at
+  the outer boundary is flat at its truncation level (2e-12) until the front
+  arrives at `t ≈ 80`, so the boundary is not the source within these runs:
+  anything it sends back reaches the horizon only after `t ≈ 170`.
+- **Behind the front every level grows at the same rate,** ×2.3 per 8 M from
+  `t ≈ 56`, largest nearest the hole.
+
 The open question is what in this system admits a growing
 constraint-violating mode that TreeGH's does not. The candidates:
 - the fully advected, `fixAdvectionTerms` gauge;
