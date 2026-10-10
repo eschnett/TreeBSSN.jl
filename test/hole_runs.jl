@@ -108,7 +108,20 @@ flush(shells_csv)
 # Point-weighted norms per shell, as TreeGeneralizedHarmonic's octant_runs.jl
 # reports them: the constraints, the error against Kerr-Schild and the lapse's
 # part of it.
+levels_csv = open(joinpath(outdir, "levels.csv"), "w")
+println(levels_csv, "t,level,points,ham_l2,ham_linf,mom_l2,mom_linf,gam_l2,gam_linf")
+flush(levels_csv)
+
 function shell_rows(p, t, u)
+    # per refinement level, over the case's mask (r ≥ r₊/2)
+    bssn_constraints!(p, u, t)
+    for n in level_constraint_norms(p; weighting=:points)
+        println(levels_csv, join((fmt(x) for x in (Float64(t), n.level, n.points, n.ham_l2,
+                                                    n.ham_linf, maximum(n.mom_l2),
+                                                    maximum(n.mom_linf), maximum(n.gam_l2),
+                                                    maximum(n.gam_linf))), ","))
+    end
+    flush(levels_csv)
     for i in 1:(length(shell_edges) - 1)
         m = ShellMask{T}((zero(T), zero(T), zero(T)), shell_edges[i], shell_edges[i + 1])
         bssn_constraints!(p, u, t; mask=m)
@@ -177,6 +190,7 @@ catch err
 end
 close(csv)
 close(shells_csv)
+close(levels_csv)
 ok = out.records[end].finite && out.records[end].t ≥ Float64(t_end) * (1 - 1e-12)
 simwatch_finish!(sw; status=ok ? "finished" : "failed", iteration=steps[],
                  time=out.records[end].t, time_end=Float64(t_end), time_unit="M",
