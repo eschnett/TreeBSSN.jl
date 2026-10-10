@@ -505,6 +505,55 @@ and `ℳ` (the largest component) L2:
   - the dissipation (`0.2` against GH's `0.5`);
   - the gauge's damping parameters `α_driver`, `η`.
 
+### Z4c on the same hole (added 2026-10-10)
+
+Job 572659 is Z4c (`κ₁ = 0.02`, `κ₂ = 0`) with exactly `bssn-a08-shells`'
+parameters, on one H200 at about 34 s/M. **It does not remove BSSN's growing
+mode, and it ends in a NaN at `t = 109`.**
+
+`M` (largest component, L2) per shell:
+
+| `t` | | [1.34, 1.79) | [1.79, 2.25) | [2.25, 3) | [3, 5) | [5, 8) | [8, ∞) |
+|---|---|---|---|---|---|---|---|
+| 32 | BSSN | 2.1e-4 | 8.3e-6 | 3.7e-6 | 1.3e-6 | 4.2e-7 | 4.1e-8 |
+| 32 | Z4c | 1.1e-4 | 8.0e-6 | 3.5e-6 | 1.2e-6 | 4.2e-7 | 5.7e-8 |
+| 64 | BSSN | 4.7e-4 | 1.9e-4 | 8.9e-5 | 3.2e-5 | 9.9e-6 | 1.3e-6 |
+| 64 | Z4c | 3.6e-4 | 1.2e-4 | 5.5e-5 | 1.9e-5 | 5.4e-6 | 7.6e-7 |
+| 96 | BSSN | 1.5e-2 | 6.0e-3 | 2.7e-3 | 9.8e-4 | 2.7e-4 | 3.7e-5 |
+| 96 | Z4c | 6.2e-3 | 2.5e-3 | 1.1e-3 | 3.9e-4 | 1.1e-4 | 1.3e-5 |
+
+and `ℋ` per shell:
+
+| `t` | | [1.34, 1.79) | [1.79, 2.25) | [2.25, 3) | [3, 5) | [5, 8) | [8, ∞) |
+|---|---|---|---|---|---|---|---|
+| 32 | BSSN | 8.2e-5 | 1.2e-6 | 2.4e-7 | 1.4e-7 | 7.0e-8 | 1.0e-8 |
+| 32 | Z4c | 3.6e-4 | 6.9e-6 | 2.4e-6 | 1.2e-6 | 6.4e-7 | 8.0e-8 |
+| 96 | BSSN | 2.6e-4 | 8.7e-5 | 3.6e-5 | 1.0e-5 | 2.0e-6 | 1.5e-7 |
+| 96 | Z4c | 1.9e-3 | 5.8e-4 | 2.4e-4 | 8.0e-5 | 2.2e-5 | 3.1e-6 |
+
+The horizon (`M_irr` − Kerr, `J − Ma`):
+
+| `t` | BSSN `M_irr` | BSSN `J` | Z4c `M_irr` | Z4c `J` |
+|---|---|---|---|---|
+| 64 | +8.1e-6 | −2.1e-5 | −1.4e-5 | +1.3e-5 |
+| 96 | −2.3e-5 | +1.3e-5 | −5.0e-5 | +3.6e-5 |
+| 108 | — | — | −6.1e-5 | +5.1e-5 |
+
+- **The same mode.** It appears in every shell with nearly BSSN's growth.
+  `M` in [2.25, 3) grows ×20 from `t = 64` to `t = 96`, where BSSN's grows
+  ×30. It is about 2.5× lower than BSSN's throughout.
+- **`Θ` does not damp it.** `ℋ` outside the horizon is 5–10× *higher* than
+  BSSN's from `t ≈ 30` on. `κ₁ = 0.02` is far too weak against an e-folding
+  time of about 10 M: it gives `ακ₁ ≈ 0.02/M`.
+- **The blow-up.** At `t = 108` the horizon was still Kerr's to `6·10⁻⁵`.
+  At `t = 109` everything was NaN; `max|K̂|` had jumped from 28 to 34 in the
+  last M, with `χ_min ≈ 7·10⁻³` and `α` at its floor (54 000 caps per chunk).
+  So it began deep inside the horizon.
+
+Neither formulation is the cause, then. The mode is common to both, and the
+remaining candidates are the ones listed for BSSN: the lapse floor with the
+`A` equation's `Adv[α]/(fα)`, the caps, the dissipation, `α_driver` and `η`.
+
 ## Differences from McLachlan
 
 - **The gauge.** Fully advected with `fixAdvectionTerms` (see above), and
