@@ -63,9 +63,9 @@ Made with Erik, 2026-10-09:
 
 ## Future work
 
-- **Z4c.** Nearly the same equations plus `Θ`, which damps the Hamiltonian
-  constraint. It is the next formulation if BSSN's undamped `H` is a problem
-  in the comparison.
+- **Z4c — done 2026-10-10** (`CODE.md`, "Z4c"). It was added because the
+  comparison run found BSSN's growing mode (`CODE.md`, "The comparison with
+  TreeGH"). Its own comparison run is the next measurement.
 - **Radiative (NewRad) boundaries.**
   - TreeAMR's `CellBoundary` cannot read the interior.
   - A right-hand-side condition at the outer owned points (McLachlan's
