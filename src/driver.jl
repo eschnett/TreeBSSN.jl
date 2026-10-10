@@ -9,7 +9,7 @@
 # at the horizon cadence the apparent horizon's area, mass and spin. The mesh
 # is the caller's and stays fixed (`hole_forest`); adaptive regridding and
 # checkpointing are TreeGeneralizedHarmonic's and not yet carried over
-# (`PLAN.md`).
+# (`PLAN.md`). When they are, they go through TreeIOHDF5.
 
 """
     forest_levels(forest) -> Vector{Int}

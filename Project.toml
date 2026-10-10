@@ -6,7 +6,6 @@ authors = ["Erik Schnetter <schnetter@gmail.com>"]
 [deps]
 ApparentHorizonFinder = "2326d305-03d0-4260-ba27-fc7d1edfc55d"
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
-HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 IMEXRungeKutta = "6f46d5f7-e15e-41aa-a098-eed9d1a63ad8"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 KorzynskiSpin = "dddeb715-7fc8-4947-8935-98683755b697"
@@ -26,7 +25,6 @@ SpacetimeMetrics = {rev = "main", url = "https://github.com/eschnett/SpacetimeMe
 [compat]
 ApparentHorizonFinder = "2.1"
 Dates = "1.11"
-HDF5 = "0.17"
 IMEXRungeKutta = "1.2"
 KernelAbstractions = "0.9.42, 1"
 KorzynskiSpin = "1.1"
@@ -35,5 +33,5 @@ SIMD = "3"
 SpacetimeMetrics = "1.6"
 StaticArrays = "1"
 TOML = "1"
-TreeAMR = "0.1.7"
+TreeAMR = "0.2"
 julia = "1.11"

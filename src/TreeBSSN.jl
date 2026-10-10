@@ -1,7 +1,6 @@
 module TreeBSSN
 
 using TreeAMR
-import HDF5
 import SpacetimeMetrics
 using SpacetimeMetrics: AbstractMetric, KerrSchild, Minkowski, dmetric
 using ApparentHorizonFinder: ADMVars, find_horizon, horizon_grid, horizon_points
