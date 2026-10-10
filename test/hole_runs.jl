@@ -25,6 +25,11 @@
 #                                   the two codes' norms are over the same points
 #   out=output/<name> name=<label>  where `record.csv` and `simwatch.toml` go
 #
+# The SimWatch file carries a `summary` and a `[history]` of the last 100
+# records, which SimWatch draws as graphs: the horizon's M_irr and J, H and M in
+# the shell just outside the horizon, M in [3, 5), H overall, the lapse's
+# minimum and, for Z4c, Θ.
+#
 # The default mesh is the one Erik asked for: h = 1 on [0, 128]³ and five
 # nested cubes down to h = 1/32 on [0, 4]³.
 
@@ -119,7 +124,13 @@ levels_csv = open(joinpath(outdir, "levels.csv"), "w")
 println(levels_csv, "t,level,points,ham_l2,ham_linf,mom_l2,mom_linf,gam_l2,gam_linf")
 flush(levels_csv)
 
+# A shell's name in the SimWatch file: its inner radius with `_` for the point,
+# `r1_79` for [1.79, 2.25), so that a key path `shells.r1_79.ham_l2` has no dot of
+# its own.
+shell_key(r) = "r" * replace(@sprintf("%.3g", r), "." => "_")
+
 function shell_rows(p, t, u)
+    out = Dict{String,Any}()
     # per refinement level, over the case's mask (r ≥ r₊/2)
     bssn_constraints!(p, u, t)
     for n in level_constraint_norms(p; weighting=:points)
@@ -143,8 +154,26 @@ function shell_rows(p, t, u)
                                                     maximum(c.mom_linf), maximum(c.gam_l2),
                                                     e.l2, e.linf, α.l2, α.linf,
                                                     c.theta_l2, c.theta_linf)), ","))
+        out[shell_key(shell_edges[i])] = Dict{String,Any}(
+            "range" => @sprintf("[%g, %g)", shell_edges[i], shell_edges[i + 1]),
+            "ham_l2" => Float64(c.ham_l2), "mom_l2" => Float64(maximum(c.mom_l2)),
+            "theta_l2" => Float64(c.theta_l2), "alpha_err_l2" => Float64(α.l2))
     end
     flush(shells_csv)
+    return out
+end
+
+# SimWatch's graphs (FORMAT.md, "History"): a window of the last `HISTORY_LEN`
+# records of at most 8 series, each named like the key it tracks. The shell
+# "just outside the horizon" is the one starting at its equatorial radius.
+const HISTORY_LEN = 100
+const NEAR = shell_key(r_eq)
+const FAR = shell_key(3)
+history = Dict{String,Vector{Float64}}()
+function push_history!(key, x)
+    v = get!(history, key, Float64[])
+    push!(v, x === nothing ? NaN : round(Float64(x); sigdigits=6))
+    length(v) > HISTORY_LEN && popfirst!(v)
     return nothing
 end
 
@@ -158,10 +187,23 @@ fmt(x) = x === nothing ? "" : x isa Bool ? string(x) : x isa Integer ? string(x)
          @sprintf("%.10e", x)
 steps = Ref(0)
 last_msg = Ref("")
+last_horizon = Ref{Any}((M_irr=nothing, J=nothing))
+last_extra = Ref{Any}(nothing)
 
 function observe(p, t, u, row)
     steps[] += row.steps
-    shell_rows(p, t, u)
+    sh = shell_rows(p, t, u)
+    nearsh = get(sh, NEAR, Dict{String,Any}())
+    farsh = get(sh, FAR, Dict{String,Any}())
+    push_history!("time", row.t)
+    push_history!("horizon.M_irr", row.M_irr)
+    push_history!("horizon.J", row.J)
+    push_history!("shells.$NEAR.ham_l2", get(nearsh, "ham_l2", nothing))
+    push_history!("shells.$NEAR.mom_l2", get(nearsh, "mom_l2", nothing))
+    push_history!("shells.$FAR.mom_l2", get(farsh, "mom_l2", nothing))
+    push_history!("constraints.ham_l2", row.ham_l2)
+    push_history!("gauge.alpha_min", row.α_min)
+    formulation isa Z4c && push_history!("constraints.theta_l2", row.theta_l2)
     println(csv, join((fmt(getfield(row, c)) for c in COLUMNS), ","))
     flush(csv)
     hz = row.M_irr === nothing ? "" :
@@ -175,6 +217,7 @@ function observe(p, t, u, row)
     println(msg, @sprintf("  [%.0f s]", row.wall))
     flush(stdout)
     last_msg[] = msg
+    row.M_irr === nothing || (last_horizon[] = (M_irr=row.M_irr, J=row.J))
     bhs = row.M_irr === nothing ? nothing :
           [(name="BH", irreducible_mass=row.M_irr, mass=row.M_ch,
             spin=isnan(row.J) ? nothing : [0.0, 0.0, row.J / row.M_ch^2],
@@ -182,10 +225,23 @@ function observe(p, t, u, row)
     simwatch_update!(sw; force=true, iteration=steps[], time=row.t,
                      time_end=Float64(t_end), time_unit="M", message=msg,
                      black_holes=bhs,
-                     extra=Dict("setup" => setup,
+                     extra=(last_extra[] = Dict("setup" => setup,
                                 "record" => Dict(String(c) => getfield(row, c)
                                                  for c in COLUMNS
-                                                 if getfield(row, c) !== nothing)))
+                                                 if getfield(row, c) !== nothing),
+                                "shells" => sh,
+                                "horizon" => Dict{String,Any}(
+                                    "M_irr" => something(last_horizon[].M_irr, NaN),
+                                    "J" => something(last_horizon[].J, NaN),
+                                    "M_irr_kerr" => M_irr_kerr, "J_kerr" => Float64(M * a)),
+                                "constraints" => Dict{String,Any}(
+                                    "ham_l2" => row.ham_l2, "mom_l2" => row.mom_l2,
+                                    "theta_l2" => row.theta_l2),
+                                "gauge" => Dict{String,Any}("alpha_min" => row.α_min),
+                                "summary" => ["shells.$NEAR.ham_l2", "shells.$NEAR.mom_l2",
+                                              "horizon.M_irr", "horizon.J",
+                                              "gauge.alpha_min"],
+                                "history" => history)))
     return nothing
 end
 
@@ -195,7 +251,8 @@ out = try
             t_end=t_end, chunk=chunk, cfl=cfl, observer=observe, backend=backend)
 catch err
     simwatch_finish!(sw; status="failed", message=sprint(showerror, err),
-                     time_end=Float64(t_end), time_unit="M", extra=Dict("setup" => setup))
+                     time_end=Float64(t_end), time_unit="M",
+                     extra=something(last_extra[], Dict("setup" => setup)))
     rethrow()
 end
 close(csv)
@@ -205,4 +262,4 @@ ok = out.records[end].finite && out.records[end].t ≥ Float64(t_end) * (1 - 1e-
 simwatch_finish!(sw; status=ok ? "finished" : "failed", iteration=steps[],
                  time=out.records[end].t, time_end=Float64(t_end), time_unit="M",
                  message=(ok ? "finished: " : "failed: ") * last_msg[],
-                 extra=Dict("setup" => setup))
+                 extra=something(last_extra[], Dict("setup" => setup)))
