@@ -15,6 +15,11 @@
 #                                   At_max Xt_max A_max beta_max B_max
 #   finder=4 horizon_N=16           the horizon every `finder` records (0: never)
 #   backend=cpu|cuda                cuda needs CUDA in the active environment
+#   shells=1.789,9/4,3,5,8          the radii of the shells whose norms go into
+#   shell_in=67/50                  `shells.csv`, and the inner edge of the first:
+#                                   TreeGeneralizedHarmonic's octant_runs.jl shells
+#                                   (its r_1 and √(r₊² + a²) by default), so that
+#                                   the two codes' norms are over the same points
 #   out=output/<name> name=<label>  where `record.csv` and `simwatch.toml` go
 #
 # The default mesh is the one Erik asked for: h = 1 on [0, 128]³ and five
@@ -92,6 +97,36 @@ simwatch_update!(sw; force=true, status="starting", time_end=Float64(t_end), tim
                  message="compiling and building the initial data",
                  extra=Dict("setup" => setup))
 
+r_eq = sqrt(r₊^2 + Float64(a)^2)
+shell_r = haskey(OPTIONS, "shells") ? [T(rat(x)) for x in split(OPTIONS["shells"], ',')] :
+          T[r_eq, 9 // 4, 3, 5, 8]
+shell_edges = vcat([T(rat(opt("shell_in", "67/50")))], shell_r, [T(Inf)])
+shells_csv = open(joinpath(outdir, "shells.csv"), "w")
+println(shells_csv, "t,r_lo,r_hi,points,ham_l2,ham_linf,mom_l2,mom_linf,gam_l2,err_l2,err_linf,alpha_l2,alpha_linf")
+flush(shells_csv)
+
+# Point-weighted norms per shell, as TreeGeneralizedHarmonic's octant_runs.jl
+# reports them: the constraints, the error against Kerr-Schild and the lapse's
+# part of it.
+function shell_rows(p, t, u)
+    for i in 1:(length(shell_edges) - 1)
+        m = ShellMask{T}((zero(T), zero(T), zero(T)), shell_edges[i], shell_edges[i + 1])
+        bssn_constraints!(p, u, t; mask=m)
+        n = counted_volume(p; weighting=:points)
+        c = constraint_norms(p; weighting=:points)
+        bssn_error!(p, u, t; mask=m)
+        e = masked_norms(p, TreeBSSN.DIAG_ERR; weighting=:points, volume=n)
+        α = masked_norms(p, TreeBSSN.DIAG_ERR_ALPHA; weighting=:points, volume=n)
+        println(shells_csv, join((fmt(x) for x in (Float64(t), shell_edges[i],
+                                                    shell_edges[i + 1], n, c.ham_l2,
+                                                    c.ham_linf, maximum(c.mom_l2),
+                                                    maximum(c.mom_linf), maximum(c.gam_l2),
+                                                    e.l2, e.linf, α.l2, α.linf)), ","))
+    end
+    flush(shells_csv)
+    return nothing
+end
+
 const COLUMNS = (:t, :dt, :steps, :ham_l2, :ham_linf, :mom_l2, :mom_linf, :gam_l2,
                  :gam_linf, :err_l2, :err_linf, :alpha_l2, :alpha_linf, :α_min, :φ_max,
                  :K_max, :resets, :capped, :area, :M_irr, :J, :M_ch, :r_min, :r_max, :wall)
@@ -105,6 +140,7 @@ last_msg = Ref("")
 
 function observe(p, t, u, row)
     steps[] += row.steps
+    shell_rows(p, t, u)
     println(csv, join((fmt(getfield(row, c)) for c in COLUMNS), ","))
     flush(csv)
     hz = row.M_irr === nothing ? "" :
@@ -140,6 +176,7 @@ catch err
     rethrow()
 end
 close(csv)
+close(shells_csv)
 ok = out.records[end].finite && out.records[end].t ≥ Float64(t_end) * (1 - 1e-12)
 simwatch_finish!(sw; status=ok ? "finished" : "failed", iteration=steps[],
                  time=out.records[end].t, time_end=Float64(t_end), time_unit="M",

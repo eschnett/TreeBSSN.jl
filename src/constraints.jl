@@ -28,7 +28,26 @@ struct ExcludedSphere{T}
     radius::T
 end
 
+"""
+    ShellMask(center, r_lo, r_hi)
+
+The mask of a shell: a point counts where its distance `r` to `center` has
+`r_lo ≤ r < r_hi` (`r_hi` may be `Inf`). The shells of a comparison with
+TreeGeneralizedHarmonic, whose `octant_runs.jl` reports its norms in the same
+shells.
+"""
+struct ShellMask{T}
+    center::NTuple{3,T}
+    r_lo::T
+    r_hi::T
+end
+
 @inline is_counted(::AllPoints, x) = true
+@inline function is_counted(m::ShellMask, x)
+    c = m.center
+    r2 = (x[1] - c[1])^2 + (x[2] - c[2])^2 + (x[3] - c[3])^2
+    return m.r_lo * m.r_lo ≤ r2 && (isinf(m.r_hi) || r2 < m.r_hi * m.r_hi)
+end
 @inline function is_counted(m::ExcludedSphere, x)
     c = m.center
     r2 = (x[1] - c[1])^2 + (x[2] - c[2])^2 + (x[3] - c[3])^2

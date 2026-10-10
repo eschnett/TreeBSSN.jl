@@ -42,7 +42,7 @@ export BSSNProblem, bssn_rhs!, bssn_dt, convergence_rate, default_simd_width
 export state_partition, bssn_limiter!, bssn_integrator, bssn_solve
 
 # Constraints, errors and norms
-export AllPoints, ExcludedSphere, case_mask
+export AllPoints, ExcludedSphere, ShellMask, case_mask
 export bssn_constraints!, bssn_error!, counted_volume, masked_norms
 export constraint_norms, level_constraint_norms, error_norms
 
