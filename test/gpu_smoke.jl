@@ -1,8 +1,9 @@
 # TreeBSSN on a GPU, outside the suite: does every kernel compile for the
 # device, does the device compute the CPU's numbers, and what does a point cost?
 #
-#     julia --project=<an environment with TreeBSSN, TreeAMR and CUDA> test/gpu_smoke.jl
+#     julia --project=<an environment with TreeBSSN, TreeAMR and CUDA> test/gpu_smoke.jl [z4c]
 #
+# With the argument `z4c` every step runs the Z4c formulation instead of BSSN.
 # 1. One right-hand side of noisy hole data (a = 4/5, rotating octant, two
 #    levels) on the CPU (scalar kernel) and on the device, compared point by
 #    point.
@@ -20,16 +21,20 @@ using TreeBSSN: bssn_rhs_kernel!
 
 const T = Float64
 const OPS = Operators(prolongation=6, restriction=6)
+const FORM = "z4c" in ARGS ? Z4c() : BSSN()
+const NVARS = nvars(FORM)
 gpu = CUDA.CUDABackend()
-println("device: ", CUDA.name(CUDA.device()), ", ", Threads.nthreads(), " host threads")
+println("device: ", CUDA.name(CUDA.device()), ", ", Threads.nthreads(), " host threads, ",
+        nameof(typeof(FORM)))
 
 case = hole_case(T; M=1, a=4 // 5, halfwidth=4, octant=:rotating, chunk=1 // 4,
-                 horizon=Horizon(T; every=2, N=12))
+                 horizon=Horizon(T; every=2, N=12), formulation=FORM)
 forest = hole_forest(T, case; N=16, roots=1, radii=[2])
 
 function setup(backend; simd_width=nothing)
-    U = FieldSet{T}(forest, NV; G=3, centering=vertexcentered(3),
-                    parity=state_parity(forest), rotation=state_rotation(forest),
+    U = FieldSet{T}(forest, NVARS; G=3, centering=vertexcentered(3),
+                    parity=state_parity(forest, NVARS),
+                    rotation=state_rotation(forest, NVARS),
                     backend=backend)
     p = BSSNProblem(U, GhostSchedule(U, OPS), case; q=4, simd_width=simd_width)
     return U, p
@@ -76,18 +81,19 @@ for (rc, rg) in zip(oc.records, og.records)
 end
 
 # --- 3. the cost of a point ----------------------------------------------------------
-big = hole_case(T; M=1, a=4 // 5, halfwidth=16, octant=:rotating, chunk=1)
+big = hole_case(T; M=1, a=4 // 5, halfwidth=16, octant=:rotating, chunk=1, formulation=FORM)
 bforest = hole_forest(T, big; N=32, roots=2, radii=[8, 4, 2])
-U = FieldSet{T}(bforest, NV; G=3, centering=vertexcentered(3), parity=state_parity(bforest),
-                rotation=state_rotation(bforest), backend=gpu)
+U = FieldSet{T}(bforest, NVARS; G=3, centering=vertexcentered(3),
+                parity=state_parity(bforest, NVARS), rotation=state_rotation(bforest, NVARS),
+                backend=gpu)
 p = BSSNProblem(U, GhostSchedule(U, OPS), big; q=4)
 fill_exact!(U, big, zero(T))
 u = statevector(U)
 gather!(u, U)
 du = similar(u)
 npts = nleaves(bforest) * 32^3
-args = (statearray(du, U), U.work, p.spacings, big.gauge, big.ε_KO, p.valG, p.valq,
-        p.valdiss, p.valsimd)
+args = (statearray(du, U), U.work, p.spacings, big.gauge, big.formulation, big.ε_KO,
+        p.valG, p.valq, p.valdiss, p.valsimd, p.valN)
 bssn_rhs!(du, u, p, zero(T)); CUDA.synchronize()
 tk = minimum(CUDA.@elapsed(map_blocks!(bssn_rhs_kernel!, U, args...)) for _ in 1:5)
 tr = minimum(CUDA.@elapsed(bssn_rhs!(du, u, p, zero(T))) for _ in 1:5)

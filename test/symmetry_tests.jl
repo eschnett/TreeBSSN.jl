@@ -44,3 +44,15 @@ end
     @test par[TreeBSSN.OGT + sym_index(1, 3)][3] === OddParity
     @test par[TreeBSSN.OGT + sym_index(3, 3)][3] === EvenParity
 end
+
+@testset "Z4c's rotating octant is the full box" begin
+    T = Float64
+    full = rhs_by_position(T, hole_case(T; M=1, a=T(4) / T(5), halfwidth=4, chunk=1,
+                                        formulation=Z4c()); N=8, roots=2)
+    oct = rhs_by_position(T, hole_case(T; M=1, a=T(4) / T(5), halfwidth=4,
+                                       octant=:rotating, chunk=1, formulation=Z4c());
+                          N=8, roots=1)
+    @test length(first(values(oct))) == 26
+    scale = maximum(v -> maximum(abs, v), values(full))
+    @test maximum(x -> maximum(abs, oct[x] - full[x]), keys(oct)) < 1e-12 * scale
+end

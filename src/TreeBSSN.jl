@@ -20,15 +20,18 @@ export hostcopy
 
 # Pointwise algebra
 export NV, VARIABLE_NAMES, sym_index, BSSNGauge, BSSNCaps
+export Formulation, BSSN, Z4c, nvars, variable_names
 export bssn_rhs_point, bssn_constraints_point, bssn_from_metric, adm_from_bssn
-export bssn_enforce
+export z4c_rhs_point, z4c_constraints_point, z4c_from_metric, adm_from_state
+export state_rhs_point, state_constraints_point, state_from_metric
+export bssn_enforce, state_enforce
 
 # Stencils
 export derivative_weights, dissipation_weights, dissipation_rank, upwind_weights
 export apply_stencil, apply_mixed_stencil
 
 # Backgrounds, cases and initial data
-export SmoothedKerrSchild, smoothed_radius, horizon_radius, bssn_state
+export SmoothedKerrSchild, smoothed_radius, horizon_radius, bssn_state, exact_state
 export BSSNCase, minkowski_case, kerr_schild_box_case, hole_case
 export bssn_forest, hole_forest, state_callback, fill_exact!, add_noise!
 

@@ -128,11 +128,19 @@ The BSSN state of an analytic background at `(t, x)`: `dmetric` and
 `ForwardDiff` duals included, so that a test may differentiate it; and `isbits` all the way
 down, so that it is a kernel's body.
 """
-@inline function bssn_state(bg, gauge::BSSNGauge, t, x)
+@inline bssn_state(bg, gauge::BSSNGauge, t, x) = exact_state(BSSN(), bg, gauge, t, x)
+
+"""
+    exact_state(formulation, background, gauge, t, x) -> SVector
+
+[`bssn_state`](@ref) for either formulation: the BSSN or the Z4c state
+([`state_from_metric`](@ref)) of an analytic background at `(t, x)`.
+"""
+@inline function exact_state(f::Formulation, bg, gauge::BSSNGauge, t, x)
     D = promote_type(typeof(t), typeof(x[1]))
     p = SVector{4,D}(t, x[1], x[2], x[3])
     g, dg = dmetric(bg, p)
-    return bssn_from_metric(g, dg, _gauge_in(D, gauge))
+    return state_from_metric(f, g, dg, _gauge_in(D, gauge))
 end
 
 # --- cases ------------------------------------------------------------------------------
@@ -141,9 +149,11 @@ end
     BSSNCase(T, background; box, periodic, reflecting = none, rotating = nothing,
              ε_KO, gauge = BSSNGauge{T}(), caps = BSSNCaps{T}(),
              center = (0, 0, 0), mass = 0, spin = 0, excision_radius = 0,
-             refinement = nothing, horizon = nothing, chunk = 0)
+             refinement = nothing, horizon = nothing, chunk = 0,
+             formulation = BSSN())
 
-Everything a run is about, as data: the analytic `background` its initial data
+Everything a run is about, as data: the `formulation` it evolves
+([`BSSN`](@ref) or [`Z4c`](@ref)), the analytic `background` its initial data
 and its Dirichlet data come from, the box `((xlo, xhi), (ylo, yhi), (zlo, zhi))`
 with its periodic, reflecting (`(lo, hi)` per dimension) and rotating
 (`(d1, d2)`, TreeAMR's quarter-turn seam) faces, the Kreiss–Oliger amplitude
@@ -157,7 +167,8 @@ mask for the analysis and never touches the evolution). `refinement` and
 `horizon` are the parameters of the refinement indicator and of the horizon
 finder, or `nothing`; `chunk` is the analysis and regrid cadence.
 """
-struct BSSNCase{T,B,R,H}
+struct BSSNCase{T,B,R,H,F}
+    formulation::F
     background::B
     box::NTuple{3,Tuple{T,T}}
     periodic::NTuple{3,Bool}
@@ -180,7 +191,7 @@ function BSSNCase(::Type{T}, background; box, periodic,
                   ε_KO, gauge=BSSNGauge{T}(), caps=BSSNCaps{T}(),
                   center=(zero(T), zero(T), zero(T)), mass=zero(T), spin=zero(T),
                   excision_radius=zero(T), refinement=nothing, horizon=nothing,
-                  chunk=zero(T)) where {T}
+                  chunk=zero(T), formulation::Formulation=BSSN()) where {T}
     all(d -> box[d][2] > box[d][1], 1:3) || throw(ArgumentError(
         "every dimension of the box needs hi > lo, but box = $box"))
     refl = ntuple(d -> (Bool(reflecting[d][1]), Bool(reflecting[d][2])), Val(3))
@@ -196,8 +207,9 @@ function BSSNCase(::Type{T}, background; box, periodic,
         "the chunk length is a cadence and cannot be negative, got $chunk"))
     T(excision_radius) ≥ 0 || throw(ArgumentError(
         "the excision radius of the norms cannot be negative, got $excision_radius"))
-    return BSSNCase{T,typeof(background),typeof(refinement),typeof(horizon)}(
-        background, ntuple(d -> (T(box[d][1]), T(box[d][2])), Val(3)),
+    form = formulation isa Z4c ? Z4c{T}(T(formulation.κ1), T(formulation.κ2)) : formulation
+    return BSSNCase{T,typeof(background),typeof(refinement),typeof(horizon),typeof(form)}(
+        form, background, ntuple(d -> (T(box[d][1]), T(box[d][2])), Val(3)),
         ntuple(d -> Bool(periodic[d]), Val(3)), refl, rot, T(ε_KO), gauge, caps,
         ntuple(d -> T(center[d]), Val(3)), T(mass), T(spin), T(excision_radius),
         refinement, horizon, T(chunk))
@@ -410,7 +422,8 @@ function state_callback(case::BSSNCase{T}, t) where {T}
     bg = case.background
     gauge = case.gauge
     tt = T(t)
-    return AllVariables(x -> Tuple(bssn_state(bg, gauge, tt, x)))
+    f = case.formulation
+    return AllVariables(x -> Tuple(exact_state(f, bg, gauge, tt, x)))
 end
 
 """

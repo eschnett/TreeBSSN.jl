@@ -12,10 +12,11 @@
 
 using ForwardDiff
 using LinearAlgebra: det, inv
+using Random: Xoshiro
 using SIMD: Vec
 using SpacetimeMetrics: KerrSchild, Minkowski, boost, rotate, metric
 using StaticArrays: SMatrix, SVector, setindex
-using TreeBSSN: OB, OBETA, OGT, OAT, IA, IALPHA, IPHI, ITRK, sym_det
+using TreeBSSN: OB, OBETA, OGT, OAT, OXT, IA, IALPHA, IPHI, ITRK, sym_det
 
 const GAUGE = BSSNGauge()
 const PAIRS = ((1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3))
@@ -159,5 +160,138 @@ end
     for l in 1:W
         ref = bssn_rhs_point(Float64, data[l]..., GAUGE)
         @test SVector{NV}(rhs[v][l] for v in 1:NV) ≈ ref rtol = 1e-13 atol = 1e-13
+    end
+end
+
+# --- Z4c ------------------------------------------------------------------------
+#
+# The same claims for Z4c (Hilditch et al. 2013, SpacetimeX's Z4c), and one of its
+# own: with Θ = 0 and no damping its equations are BSSN's, slot for slot, with
+# χ = e^{−4φ} — which ties the 26 Z4c equations to the 25 BSSN ones validated
+# above, term by term, independently of any analytic solution.
+
+const Z4C = Z4c()
+
+function exact_derivatives_z4c(bg, t, x; z4c=Z4C)
+    F(y) = exact_state(z4c, bg, GAUGE, t, y)
+    u = F(x)
+    N = length(u)
+    J = ForwardDiff.jacobian(F, x)
+    d1 = ntuple(k -> SVector{N}(J[:, k]), 3)
+    H = ForwardDiff.jacobian(y -> ForwardDiff.jacobian(F, y), x)
+    d2 = ntuple(p -> SVector{N}(H[(PAIRS[p][1] - 1) * N + v, PAIRS[p][2]] for v in 1:N), 6)
+    β = (u[OBETA + 1], u[OBETA + 2], u[OBETA + 3])
+    adv = SVector{N}(sum(β[k] * d1[k][v] for k in 1:3) for v in 1:N)
+    return u, d1, d2, adv
+end
+
+@testset "Stationary Kerr-Schild is a fixed point of Z4c, Θ included" begin
+    for bg in (KerrSchild(1.0, 0.6), SmoothedKerrSchild(1.0, 0.8; ε=1.0),
+               SmoothedKerrSchild(1.0, 0.0; ε=0.5))
+        for x in (SVector(3.0, 1.0, 2.0), SVector(0.7, 0.9, 1.3), SVector(10.0, -3.0, 0.5))
+            u, d1, d2, adv = exact_derivatives_z4c(bg, 0.0, x)
+            @test length(u) == 26 && u[TreeBSSN.ITHETA] == 0
+            rhs = z4c_rhs_point(Float64, u, d1, d2, adv, GAUGE, Z4C)
+            @test maximum(abs, rhs) < 1e-14 * max(1, maximum(abs, u))
+            c = z4c_constraints_point(Float64, u, d1, d2)
+            @test abs(c.H) < 1e-14 && maximum(abs, c.M) < 1e-14 &&
+                  maximum(abs, c.cXt) < 1e-14 && c.Θ == 0
+        end
+    end
+end
+
+@testset "Z4c's field equations are ∂ₜ of a time-dependent solution" begin
+    bg = rotate(boost(KerrSchild(1.0, 0.7), SVector(0.3, -0.2, 0.1)), 0.3, 0.5, 0.7)
+    field = [1:17; 26]
+    for (t, x) in ((0.3, SVector(3.0, 1.0, 2.0)), (1.1, SVector(-2.0, 2.5, -1.0)))
+        u, d1, d2, adv = exact_derivatives_z4c(bg, t, x)
+        rhs = z4c_rhs_point(Float64, u, d1, d2, adv, GAUGE, Z4C)
+        ∂ₜu = ForwardDiff.derivative(s -> exact_state(Z4C, bg, GAUGE, s, x), t)
+        @test maximum(abs, ∂ₜu[1:17]) > 1e-2
+        @test maximum(abs, (rhs - ∂ₜu)[field]) < 1e-14
+        @test maximum(abs, (rhs - ∂ₜu)[[IALPHA, (OBETA + 1):(OBETA + 3)...]]) < 1e-14
+    end
+end
+
+@testset "With Θ = 0 and κ₁ = 0, Z4c is BSSN with χ = e^{−4φ}" begin
+    rng = Xoshiro(3)
+    z0 = Z4c(; κ1=0.0)
+    flat = SVector{NV}(v in (OGT + 1, OGT + 4, OGT + 6, IALPHA) ? 1.0 : 0.0 for v in 1:NV)
+    for _ in 1:4
+        ub = flat + SVector{NV}(0.1 .* randn(rng, NV))
+        d1b = ntuple(_ -> SVector{NV}(0.1 .* randn(rng, NV)), 3)
+        d2b = ntuple(_ -> SVector{NV}(0.1 .* randn(rng, NV)), 6)
+        advb = SVector{NV}(0.1 .* randn(rng, NV))
+        rb = bssn_rhs_point(Float64, ub, d1b, d2b, advb, GAUGE)
+        # χ = e^{−4φ}: ∂χ = −4χ ∂φ, ∂∂χ = χ (16 ∂φ ∂φ − 4 ∂∂φ)
+        χ = exp(-4 * ub[IPHI])
+        dφ = ntuple(k -> d1b[k][IPHI], 3)
+        uz = SVector{26}(χ, ub[2:NV]..., 0.0)
+        d1z = ntuple(k -> SVector{26}(-4χ * dφ[k], d1b[k][2:NV]..., 0.0), 3)
+        d2z = ntuple(p -> SVector{26}(χ * (16 * dφ[PAIRS[p][1]] * dφ[PAIRS[p][2]] -
+                                            4 * d2b[p][IPHI]), d2b[p][2:NV]..., 0.0), 6)
+        advz = SVector{26}(-4χ * advb[IPHI], advb[2:NV]..., 0.0)
+        rz = z4c_rhs_point(Float64, uz, d1z, d2z, advz, GAUGE, z0)
+        @test maximum(abs, rz[2:NV] - rb[2:NV]) < 1e-14 * maximum(abs, rb)
+        @test abs(rz[1] + 4χ * rb[IPHI]) < 1e-14 * maximum(abs, rb)
+        # and the constraints agree too
+        cb = bssn_constraints_point(Float64, ub, d1b, d2b)
+        cz = z4c_constraints_point(Float64, uz, d1z, d2z)
+        @test cz.H ≈ cb.H rtol = 1e-12
+        @test all(cz.M .≈ cb.M)
+    end
+end
+
+@testset "Z4c's enforcement floors χ and caps Θ" begin
+    u = SVector{26}(1e-12, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.3, zeros(6)..., zeros(3)..., 0.8,
+                    0.0, zeros(6)..., 0.5)
+    w, flags = state_enforce(Z4C, u, BSSNCaps(; Θ_max=0.1))
+    @test w[1] == 1e-10 && w[TreeBSSN.ITHETA] == 0.1 && flags.capped == 2
+    @test state_enforce(Z4C, setindex(u, 0.5, 1), BSSNCaps(; Θ_max=0.1))[2].capped == 1
+    @test state_enforce(Z4C, setindex(u, 0.5, 1), BSSNCaps())[2].capped == 0
+end
+
+@testset "SIMD lanes evaluate Z4c's right-hand side lane by lane" begin
+    bg = SmoothedKerrSchild(1.0, 0.8; ε=1.0)
+    xs = (SVector(0.4, 0.3, 0.1), SVector(1.5, -0.5, 0.7), SVector(3.0, 1.0, 2.0),
+          SVector(-0.2, 0.9, -1.3))
+    data = [exact_derivatives_z4c(bg, 0.0, x) for x in xs]
+    W = length(xs)
+    V = Vec{W,Float64}
+    lane(f) = V(ntuple(l -> f(data[l]), W))
+    u = SVector{26}(lane(d -> d[1][v]) for v in 1:26)
+    d1 = ntuple(k -> SVector{26}(lane(d -> d[2][k][v]) for v in 1:26), 3)
+    d2 = ntuple(p -> SVector{26}(lane(d -> d[3][p][v]) for v in 1:26), 6)
+    adv = SVector{26}(lane(d -> d[4][v]) for v in 1:26)
+    rhs = z4c_rhs_point(V, u, d1, d2, adv, TreeBSSN._gauge_in(V, GAUGE),
+                        TreeBSSN._form_in(V, Z4C))
+    for l in 1:W
+        ref = z4c_rhs_point(Float64, data[l]..., GAUGE, Z4C)
+        @test SVector{26}(rhs[v][l] for v in 1:26) ≈ ref rtol = 1e-13 atol = 1e-13
+    end
+end
+
+@testset "Without advection the gauge is ks-mclachlan.par's, and Kerr-Schild drifts" begin
+    # advect_lapse = advect_shift = fix = false is McLachlan's ML_BSSN as
+    # ks-mclachlan.par runs it: ∂ₜα = −fαⁿA, ∂ₜA = dotK − α_driver A,
+    # ∂ₜβ = C B, ∂ₜB = dotΓ̃ − η B. On Kerr-Schild A = B = 0 initially (it is
+    # static), so α and β start at rest, but A and B do not (∂ₜA = −β·∂K).
+    g0 = BSSNGauge(; advect_lapse=false, advect_shift=false, fix=false)
+    bg = KerrSchild(1.0, 0.6)
+    x = SVector(3.0, 1.0, 2.0)
+    for (form, ex) in ((BSSN(), exact_derivatives), (Z4C, exact_derivatives_z4c))
+        F(y) = exact_state(form, bg, g0, 0.0, y)
+        u = F(x)
+        @test u[IA] == 0 && all(iszero, u[(OB + 1):(OB + 3)])
+        _, d1, d2, adv = ex(bg, 0.0, x)
+        rhs = state_rhs_point(form, Float64, u, d1, d2, adv, g0)
+        ref = state_rhs_point(form, Float64, u, d1, d2, adv, GAUGE)
+        # the field equations do not see the gauge's switches
+        @test rhs[1:17] ≈ ref[1:17] atol = 1e-14
+        @test abs(rhs[IALPHA]) < 1e-14 && maximum(abs, rhs[(OBETA + 1):(OBETA + 3)]) < 1e-14
+        @test rhs[IA] ≈ -adv[TreeBSSN.ITRK] rtol = 1e-12
+        @test abs(rhs[IA]) > 1e-4
+        @test SVector(rhs[OB + 1], rhs[OB + 2], rhs[OB + 3]) ≈
+              -SVector(adv[OXT + 1], adv[OXT + 2], adv[OXT + 3]) rtol = 1e-12
     end
 end

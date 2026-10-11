@@ -36,7 +36,15 @@ bring any of it back.** Here the singularity is handled the moving-puncture
 way: smoothed initial data, the limiter's caps and Kreiss–Oliger
 dissipation.
 
-The source of truth for the equations is McLachlan:
+There are two formulations, `BSSN()` and `Z4c()`, selected per case. They
+share the variable layout: Z4c reinterprets slot 1 as `χ` and slot 8 as `K̂`,
+and appends `Θ` as slot 26. The kernels take the variable count as a
+`Val{N}`, so a new per-point loop over the variables must use the generated
+helpers in `evolution.jl` and `stepping.jl`, not `@ntuple 25`. Z4c's source of
+truth is `~/Cactus/arrangements/SpacetimeX/Z4c/src/z4c_vars.hxx` and Hilditch
+et al., PRD 88, 084057 (2013), eqs. (1)–(16).
+
+The source of truth for the BSSN equations is McLachlan:
 - `~/Cactus/repos/mclachlan/m/McLachlan_BSSN.m`, the generator;
 - `~/Cactus/arrangements/McLachlan/ML_BSSN/src`, the generated code;
 - `~/Cactus/arrangements/EinsteinInitialData/Exact/src/metrics/Kerr_KerrSchild.F`,

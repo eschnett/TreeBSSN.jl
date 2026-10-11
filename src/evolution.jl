@@ -12,7 +12,7 @@
 #
 # **The kernel loads before it computes** (`CODE.md`, "The right-hand side"):
 # it forms the state at the point, every first and second derivative the
-# equations read and the 25 advection terms, and then evaluates
+# equations read and the advection terms, and then evaluates
 # [`bssn_rhs_point`](@ref) on them — the same function the tests validate on
 # analytic data. That is the simple order, and on a GPU it is the one that
 # spills: about 160 values are live before the algebra starts. TreeGeneralizedHarmonic's
@@ -41,12 +41,13 @@ const DIAG_GAM = 5            # the Γ̃ constraint Γ̃n^i − Γ̃^i          
 const DIAG_TRAT = 8           # γ̃^{ij} Ã_ij
 const DIAG_DETGT = 9          # det γ̃ − 1
 const DIAG_MASK = 10          # 1 where the norms count the point, else 0
-const DIAG_ERR = 11           # |u − u_exact| over the 25 variables
+const DIAG_ERR = 11           # |u − u_exact| over the evolved variables
 const DIAG_ERR_ALPHA = 12     # |α − α_exact|
 const DIAG_RESET = 13         # how often the limiter reset γ̃ here
 const DIAG_CAPPED = 14        # how many caps the limiter applied here
 const DIAG_TAU = 15           # the refinement indicator
-const NDIAG = 15
+const DIAG_THETA = 16         # Z4c's Θ (zero for BSSN)
+const NDIAG = 16
 
 # The position of an **owned** point, formed exactly as TreeAMR forms it, so
 # that a mask or an exact solution evaluated here lands on the value
@@ -112,50 +113,87 @@ end
     return Expr(:block, Expr(:meta, :inline), :(@inbounds $outer))
 end
 
+# The state's `N` variables at one point as an `SVector{N}`, each formed by the
+# same expression: the variable-count-generic spelling of `@ntuple N v -> …`
+# (whose `N` must be a literal), written out by a generator so that a device
+# sees straight-line code and no closure. `N` is 25 for BSSN and 26 for Z4c.
+@generated function _vars_load(::Type{T}, ::Val{N}, work, var::Int, sv::Int) where {T,N}
+    ex = [:(@inbounds work[var + $(v - 1) * sv]) for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), :(SVector{$N,T}($(ex...))))
+end
+
+@generated function _vars_axis(::Type{T}, ::Val{N}, w, work, var::Int, sv::Int, s::Int,
+                               scale) where {T,N}
+    ex = [:(scale * axis_stencil(w, work, var + $(v - 1) * sv, s)) for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), :(SVector{$N,T}($(ex...))))
+end
+
+@generated function _vars_mixed(::Type{T}, ::Val{N}, w, work, var::Int, sv::Int, s1::Int,
+                                s2::Int, scale) where {T,N}
+    ex = [:(scale * mixed_stencil(w, work, var + $(v - 1) * sv, s1, s2)) for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), :(SVector{$N,T}($(ex...))))
+end
+
+@generated function _vars_advection(::Type{T}, ::Val{N}, Da, Ds, work, var::Int, sv::Int,
+                                    st, β, aβ, inv_h) where {T,N}
+    ex = [:(inv_h *
+            ((β[1] * axis_stencil(Da, work, var + $(v - 1) * sv, st[1]) +
+              aβ[1] * axis_stencil(Ds, work, var + $(v - 1) * sv, st[1])) +
+             (β[2] * axis_stencil(Da, work, var + $(v - 1) * sv, st[2]) +
+              aβ[2] * axis_stencil(Ds, work, var + $(v - 1) * sv, st[2])) +
+             (β[3] * axis_stencil(Da, work, var + $(v - 1) * sv, st[3]) +
+              aβ[3] * axis_stencil(Ds, work, var + $(v - 1) * sv, st[3]))))
+          for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), :(SVector{$N,T}($(ex...))))
+end
+
+# Store the `N` components of `rhs` at `du[o + (v − 1) sd]`, each with its
+# Kreiss–Oliger term when `DISS`.
+@generated function _store_rhs!(du, o::Int, sd::Int, rhs, work, var::Int, sv::Int, st,
+                                εh, wD, ::Val{N}, ::Val{DISS}) where {N,DISS}
+    body = [DISS ?
+            :(@inbounds du[o + $(v - 1) * sd] =
+                  rhs[$v] + _dissipation(work, var + $(v - 1) * sv, st, εh, wD)) :
+            :(@inbounds du[o + $(v - 1) * sd] = rhs[$v]) for v in 1:N]
+    return Expr(:block, Expr(:meta, :inline), body..., :(nothing))
+end
+
 """
-    load_point(T, work, var, st, sv, inv_h, ::Val{q}) -> (u, d1, d2)
+    load_point(T, work, var, st, sv, inv_h, ::Val{q}, ::Val{N}) -> (u, d1, d2)
 
 The state at one point and its centered first and second derivatives, in the
-layout [`bssn_rhs_point`](@ref) reads: `u` the 25 values, `d1[k]` the 25
-`∂_k u`, `d2[sym_index(k, l)]` the 25 `∂_k∂_l u`. Every derivative of every
-variable is written; the ones the caller does not read are dead code the
-compiler removes (measured: restricting them by hand to the 11 variables the
-right-hand side differentiates twice made the kernel no faster, and the scalar
-one slower).
+layout [`bssn_rhs_point`](@ref) reads: `u` the `N` values (25 for BSSN, 26 for
+Z4c), `d1[k]` the `N` `∂_k u`, `d2[sym_index(k, l)]` the `N` `∂_k∂_l u`. Every
+derivative of every variable is written; the ones the caller does not read are
+dead code the compiler removes (measured: restricting them by hand to the 11
+variables BSSN's right-hand side differentiates twice made the kernel no
+faster, and the scalar one slower).
 """
-@inline function load_point(::Type{T}, work, var::Int, st, sv::Int, inv_h,
-                            ::Val{q}) where {T,q}
+@inline function load_point(::Type{T}, work, var::Int, st, sv::Int, inv_h, ::Val{q},
+                            ::Val{N}) where {T,q,N}
     w1 = derivative_weights(T, Val(q), Val(1))
     w2 = derivative_weights(T, Val(q), Val(2))
     inv_h2 = inv_h * inv_h
-    u = SVector{NV,T}(@ntuple 25 v -> (@inbounds work[var + (v - 1) * sv]))
-    d1 = @ntuple 3 d -> SVector{NV,T}(@ntuple 25 v ->
-        inv_h * axis_stencil(w1, work, var + (v - 1) * sv, st[d]))
-    d2 = (SVector{NV,T}(@ntuple 25 v -> inv_h2 * axis_stencil(w2, work, var + (v - 1) * sv, st[1])),
-          SVector{NV,T}(@ntuple 25 v ->
-              inv_h2 * mixed_stencil(w1, work, var + (v - 1) * sv, st[1], st[2])),
-          SVector{NV,T}(@ntuple 25 v ->
-              inv_h2 * mixed_stencil(w1, work, var + (v - 1) * sv, st[1], st[3])),
-          SVector{NV,T}(@ntuple 25 v -> inv_h2 * axis_stencil(w2, work, var + (v - 1) * sv, st[2])),
-          SVector{NV,T}(@ntuple 25 v ->
-              inv_h2 * mixed_stencil(w1, work, var + (v - 1) * sv, st[2], st[3])),
-          SVector{NV,T}(@ntuple 25 v -> inv_h2 * axis_stencil(w2, work, var + (v - 1) * sv, st[3])))
+    u = _vars_load(T, Val(N), work, var, sv)
+    d1 = (_vars_axis(T, Val(N), w1, work, var, sv, st[1], inv_h),
+          _vars_axis(T, Val(N), w1, work, var, sv, st[2], inv_h),
+          _vars_axis(T, Val(N), w1, work, var, sv, st[3], inv_h))
+    d2 = (_vars_axis(T, Val(N), w2, work, var, sv, st[1], inv_h2),
+          _vars_mixed(T, Val(N), w1, work, var, sv, st[1], st[2], inv_h2),
+          _vars_mixed(T, Val(N), w1, work, var, sv, st[1], st[3], inv_h2),
+          _vars_axis(T, Val(N), w2, work, var, sv, st[2], inv_h2),
+          _vars_mixed(T, Val(N), w1, work, var, sv, st[2], st[3], inv_h2),
+          _vars_axis(T, Val(N), w2, work, var, sv, st[3], inv_h2))
     return u, d1, d2
 end
 
 # The upwinded advection `β^k ∂_k u_v` of every variable: `β D⁰u + |β| Dˢu` per
 # axis (`stencils.jl`, `upwind_weights`).
 @inline function load_advection(::Type{T}, work, var::Int, st, sv::Int, inv_h, β,
-                                ::Val{q}) where {T,q}
+                                ::Val{q}, ::Val{N}) where {T,q,N}
     Da, Ds = upwind_weights(T, Val(q))
-    a1, a2, a3 = abs(β[1]), abs(β[2]), abs(β[3])
-    return SVector{NV,T}(@ntuple 25 v -> inv_h *
-        ((β[1] * axis_stencil(Da, work, var + (v - 1) * sv, st[1]) +
-          a1 * axis_stencil(Ds, work, var + (v - 1) * sv, st[1])) +
-         (β[2] * axis_stencil(Da, work, var + (v - 1) * sv, st[2]) +
-          a2 * axis_stencil(Ds, work, var + (v - 1) * sv, st[2])) +
-         (β[3] * axis_stencil(Da, work, var + (v - 1) * sv, st[3]) +
-          a3 * axis_stencil(Ds, work, var + (v - 1) * sv, st[3]))))
+    aβ = (abs(β[1]), abs(β[2]), abs(β[3]))
+    return _vars_advection(T, Val(N), Da, Ds, work, var, sv, st, β, aβ, inv_h)
 end
 
 # The Kreiss–Oliger term of variable `v`, `(ε/h) Σ_d apply_stencil(wD, u)`.
@@ -165,34 +203,29 @@ end
 end
 
 """
-    bssn_rhs_store!(du, o, sd, T, work, var, st, sv, inv_h, εh, gauge,
-                    ::Val{q}, ::Val{DISS})
+    bssn_rhs_store!(du, o, sd, T, work, var, st, sv, inv_h, εh, gauge, formulation,
+                    ::Val{q}, ::Val{DISS}, ::Val{N})
 
 `∂ₜu` at one owned point written into `du`, variable `v` at `du[o + (v−1) sd]`:
-[`load_point`](@ref), the advection, [`bssn_rhs_point`](@ref), and — with
-`DISS` — the Kreiss–Oliger term of every variable. `T` is the number type, a
-`Vec` on SIMD lanes.
+[`load_point`](@ref), the advection, the formulation's right-hand side
+([`state_rhs_point`](@ref)), and — with `DISS` — the Kreiss–Oliger term of
+every variable. `T` is the number type, a `Vec` on SIMD lanes.
 """
 @inline function bssn_rhs_store!(du, o::Int, sd::Int, ::Type{T}, work, var::Int, st,
-                                 sv::Int, inv_h, εh, gauge, ::Val{q},
-                                 ::Val{DISS}) where {T,q,DISS}
-    u, d1, d2 = load_point(T, work, var, st, sv, inv_h, Val(q))
+                                 sv::Int, inv_h, εh, gauge, form, ::Val{q}, ::Val{DISS},
+                                 ::Val{N}) where {T,q,DISS,N}
+    u, d1, d2 = load_point(T, work, var, st, sv, inv_h, Val(q), Val(N))
     β = (u[OBETA + 1], u[OBETA + 2], u[OBETA + 3])
-    adv = load_advection(T, work, var, st, sv, inv_h, β, Val(q))
-    rhs = bssn_rhs_point(T, u, d1, d2, adv, gauge)
-    if DISS
-        wD = dissipation_weights(T, dissipation_rank(Val(q)))
-        @nexprs 25 v -> (@inbounds du[o + (v - 1) * sd] =
-            rhs[v] + _dissipation(work, var + (v - 1) * sv, st, εh, wD))
-    else
-        @nexprs 25 v -> (@inbounds du[o + (v - 1) * sd] = rhs[v])
-    end
+    adv = load_advection(T, work, var, st, sv, inv_h, β, Val(q), Val(N))
+    rhs = state_rhs_point(form, T, u, d1, d2, adv, gauge)
+    wD = dissipation_weights(T, dissipation_rank(Val(q)))
+    _store_rhs!(du, o, sd, rhs, work, var, sv, st, εh, wD, Val(N), Val(DISS))
     return nothing
 end
 
 """
-    bssn_rhs_kernel!(du, work, spacings, gauge, ε_KO, ::Val{G}, ::Val{q},
-                     ::Val{DISS}, ::Val{W})
+    bssn_rhs_kernel!(du, work, spacings, gauge, formulation, ε_KO, ::Val{G}, ::Val{q},
+                     ::Val{DISS}, ::Val{W}, ::Val{N})
 
 The right-hand side at the owned points: one point per work item (`W = 1`, every
 device), or on the CPU `W` neighbouring points along the first axis evaluated
@@ -200,9 +233,9 @@ as one `Vec{W,T}` by the item that leads them ([`is_lane_leader`](@ref)); a row
 whose length `W` does not divide ends in an overlapping group, which computes
 and stores the shared points again with the same bits.
 """
-@kernel function bssn_rhs_kernel!(du, @Const(work), @Const(spacings), gauge, ε_KO,
-                                  ::Val{G}, ::Val{q}, ::Val{DISS},
-                                  ::Val{W}) where {G,q,DISS,W}
+@kernel function bssn_rhs_kernel!(du, @Const(work), @Const(spacings), gauge, form, ε_KO,
+                                  ::Val{G}, ::Val{q}, ::Val{DISS}, ::Val{W},
+                                  ::Val{N}) where {G,q,DISS,W,N}
     I = @index(Global, NTuple)                    # (i1, i2, i3, block)
     T = eltype(du)
     b = I[4]
@@ -212,12 +245,13 @@ and stores the shared points again with the same bits.
     var = work_offset(work, I, Val(G))
     o, sd = state_offset(du, I)
     if W == 1
-        bssn_rhs_store!(du, o, sd, T, work, var, st, sv, inv_h, εh, gauge, Val(q),
-                        Val(DISS))
+        bssn_rhs_store!(du, o, sd, T, work, var, st, sv, inv_h, εh, gauge, form, Val(q),
+                        Val(DISS), Val(N))
     elseif is_lane_leader(I[1], size(du, 1), W)
         V = Vec{W,T}
         bssn_rhs_store!(lanes(Val(W), du), o, sd, V, lanes(Val(W), work), var, st, sv,
-                        inv_h, V(εh), _gauge_in(V, gauge), Val(q), Val(DISS))
+                        inv_h, V(εh), _gauge_in(V, gauge), _form_in(V, form), Val(q),
+                        Val(DISS), Val(N))
     end
 end
 
@@ -236,7 +270,7 @@ built with and the prolongation order `p = q + 2` the schedule's `Operators`
 must carry (TreeGeneralizedHarmonic's interface-order rule, which BSSN, a
 system with second derivatives, obeys for the same reason).
 """
-struct BSSNProblem{T,G,q,DISS,W,F,S,D,O,V,C}
+struct BSSNProblem{T,G,q,DISS,W,N,F,S,D,O,V,C}
     U::F
     schedule::S
     diag::D
@@ -248,14 +282,17 @@ struct BSSNProblem{T,G,q,DISS,W,F,S,D,O,V,C}
     valq::Val{q}
     valdiss::Val{DISS}
     valsimd::Val{W}
+    valN::Val{N}                 # the number of variables: 25 BSSN, 26 Z4c
 end
 
 function BSSNProblem(U::FieldSet{T,3}, schedule, case::BSSNCase{T}; q::Integer,
                      simd_width=nothing) where {T}
     q ≥ 2 && iseven(q) || throw(ArgumentError(
         "the finite-difference order must be even and at least 2, but q=$q"))
-    U.nvars == NV || throw(ArgumentError(
-        "the evolved state has $NV variables, but this field set has $(U.nvars)"))
+    N = nvars(case.formulation)
+    U.nvars == N || throw(ArgumentError(
+        "the evolved state of $(nameof(typeof(case.formulation))) has $N variables, " *
+        "but this field set has $(U.nvars)"))
     all(g -> g == q ÷ 2 + 1, U.G) || throw(ArgumentError(
         "the ghost width is G = q/2 + 1 = $(q ÷ 2 + 1) for q=$q — the upwinded " *
         "advection and the Kreiss–Oliger operator reach one point further than " *
@@ -279,10 +316,10 @@ function BSSNProblem(U::FieldSet{T,3}, schedule, case::BSSNCase{T}; q::Integer,
     DISS = !iszero(case.ε_KO)
     W = simd_width === nothing ? default_simd_width(T, backend, U.forest.N) :
         check_simd_width(simd_width, T, backend, U.forest.N)
-    return BSSNProblem{T,U.G,Int(q),DISS,W,typeof(U),typeof(schedule),typeof(diag),
+    return BSSNProblem{T,U.G,Int(q),DISS,W,N,typeof(U),typeof(schedule),typeof(diag),
                        typeof(origins),typeof(spacings),typeof(case)}(
         U, schedule, diag, origins, spacings, case, has_outer_face(case), Val(U.G),
-        Val(Int(q)), Val(DISS), Val(W))
+        Val(Int(q)), Val(DISS), Val(W), Val(N))
 end
 
 # Scatter the state and fill the ghosts, with this `t`'s Dirichlet hook: the
@@ -307,7 +344,8 @@ this `t`), and launch [`bssn_rhs_kernel!`](@ref). `u` is never mutated.
 function bssn_rhs!(du, u, p::BSSNProblem{T}, t) where {T}
     prepare!(p, u, t)
     map_blocks!(bssn_rhs_kernel!, p.U, statearray(du, p.U), p.U.work, p.spacings,
-                p.case.gauge, p.case.ε_KO, p.valG, p.valq, p.valdiss, p.valsimd)
+                p.case.gauge, p.case.formulation, p.case.ε_KO, p.valG, p.valq, p.valdiss,
+                p.valsimd, p.valN)
     return nothing
 end
 

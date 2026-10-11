@@ -4,6 +4,7 @@
 
 - [What this is](#what-this-is)
 - [The equations](#the-equations)
+- [Z4c](#z4c)
 - [The smoothed hole](#the-smoothed-hole)
 - [Discretization](#discretization)
 - [The limiter and the caps](#the-limiter-and-the-caps)
@@ -93,6 +94,81 @@ Stationarity holds in the continuum and outside the smoothed region only.
 
 `H` is the ADM Hamiltonian constraint `R + K² − K_ijK^ij`, the same functional
 TreeGH's ADM monitor computes.
+
+## Z4c
+
+Z4c is the second formulation (`Z4c()`, `formulation = Z4c()` on a case, added
+2026-10-10). It is Hilditch et al., "Compact binary evolutions with the Z4c
+formulation", PRD 88, 084057 (2013), arXiv:1212.2901, eqs. (1)–(16), in the
+form SpacetimeX's `Z4c` thorn implements it
+(`~/Cactus/arrangements/SpacetimeX/Z4c/src/z4c_vars.hxx`; the two agree term
+by term). It was added because BSSN does not damp the constraints, and the
+comparison run found a growing mode (below).
+
+**Variables.** The BSSN layout, two slots reinterpreted and one appended:
+
+| slot | BSSN | Z4c |
+|---|---|---|
+| 1 | `φ` | `χ = γ^{−1/3}` |
+| 8 | `K` | `K̂ = K − 2Θ` |
+| 26 | — | `Θ` |
+
+Every other offset is shared, so the stencils, the gauge, the limiter, the
+boundaries, the horizon finder, the driver and the GPU path are the same code.
+The kernels take the variable count `N` (25 or 26) as a `Val` and write the
+loads and stores out with generated functions, so that no closure reaches a
+device.
+
+**The equations.** With `K = K̂ + 2Θ` and `Γ̃_d^i = γ̃^{jk}Γ̃^i_jk`
+(`z4c_rhs_point`), each plus `Adv[u]`:
+
+    ∂ₜχ    = ⅔ χ (αK − ∂_kβ^k)
+    ∂ₜγ̃_ij = as BSSN
+    dotK̂   = −D^iD_iα + α(Ã_ijÃ^ij + ⅓K²) + α κ₁(1 − κ₂) Θ
+    ∂ₜÃ_ij = χ [−D_iD_jα + α R_ij]^TF + α(K Ã_ij − 2Ã_ikÃ^k_j) + (β terms as BSSN)
+    dotΓ̃^i = −2Ã^ij∂_jα + 2α(Γ̃^i_jkÃ^jk − (3/2χ) Ã^ij∂_jχ − ⅓ γ̃^ij ∂_j(2K̂ + Θ))
+             + (β terms as BSSN, with Γ̃_d) − 2α κ₁ (Γ̃^i − Γ̃_d^i)
+    ∂ₜΘ    = ½ α (R − Ã_ijÃ^ij + ⅔K²) − α κ₁(2 + κ₂) Θ
+
+- **Curvature.** `R_ij = R̃_ij + R^χ_ij`: `R̃_ij` is BSSN's (`conformal_ricci`)
+  and `R^χ_ij` is the paper's eq. (8).
+- **The gauge.** It is BSSN's (`BSSNGauge`), with `A` following `K̂`:
+  `∂ₜA = dotK̂ + Adv[K̂] − α_driver (A − Adv[α]/(fαⁿ))`.
+  - So exact Kerr-Schild data (`Θ = 0`, `Γ̃ = Γ̃_d`) are a fixed point of all
+    26 equations.
+  - The paper's own gauge is the integrated Γ-driver without `B^i`, which
+    does not keep Kerr-Schild stationary.
+  - The damping parameters default to the paper's `κ₁ = 0.02`, `κ₂ = 0`.
+- **The constraints** are normalized as BSSN's, which are the ADM ones:
+  - `H = R − ÃÃ + ⅔K²`;
+  - `M_i = γ̃^{jk}(D̃_kÃ_ij − (3/2χ) Ã_ij ∂_kχ) − ⅔∂_i K`;
+  - `Θ` in `DIAG_THETA`.
+
+  The paper's `M̃^i` is `γ̃^{ij}M_j`.
+- **The limiter.** It floors `χ` at `χ_min = 10⁻¹⁰` (SpacetimeX's
+  `chi_floor`) and caps `|Θ|` at `Θ_max`.
+
+**Validated** (`pointwise_tests.jl`, `convergence_tests.jl`), all with the
+derivatives from automatic differentiation:
+- **Fixed point:** Kerr-Schild (plain `a = 0.6`; smoothed `a = 0.8` and `0`
+  outside `ε`) is a fixed point of all 26 equations to `2·10⁻¹⁵`, and every
+  constraint vanishes.
+- **Boosted hole:** for the boosted, rotated `a = 0.7` hole, the field
+  equations, `Θ`'s included, equal `∂ₜ` to `2·10⁻¹⁶`.
+- **The BSSN limit.** With `Θ = 0` and `κ₁ = 0`, Z4c's right-hand side is
+  BSSN's on random states, slot for slot, to `7·10⁻¹⁶`, with
+  `∂ₜχ = −4χ ∂ₜφ`, and so are `H` and `M_i`. This ties the 26 equations to the
+  25 validated ones independently of any solution.
+- **On the mesh.** The Kerr-Schild exterior converges at **3.95**. After the
+  same `t = 1/2` its `H` is 6× lower than BSSN's (2.1e-7 against 1.4e-6 at
+  `h = 1/8`), converging at 3.64 against BSSN's 2.67. `Θ` damps the layer the
+  Dirichlet faces make.
+- **Damping.** A pure `Θ` bump (`K̂` lowered by `2Θ`, so that `H` is
+  unchanged) at `κ₁ = 2` is 0.21 of its `κ₁ = 0` evolution at `t = 1/2`. The
+  rate `2ακ₁` predicts 0.17. `H` is damped too: 1.3e-5 against 9.0e-5.
+- **Other checks:** the octant equals the box, the lanes equal the scalar
+  kernel, and a `t = 2` hole on the rotating octant evolves with its horizon
+  at Kerr's. Runs are bit-identical across thread counts.
 
 ## The smoothed hole
 
@@ -428,6 +504,165 @@ and `ℳ` (the largest component) L2:
     act;
   - the dissipation (`0.2` against GH's `0.5`);
   - the gauge's damping parameters `α_driver`, `η`.
+
+### Z4c on the same hole (added 2026-10-10)
+
+Job 572659 is Z4c (`κ₁ = 0.02`, `κ₂ = 0`) with exactly `bssn-a08-shells`'
+parameters, on one H200 at about 34 s/M. **It does not remove BSSN's growing
+mode, and it ends in a NaN at `t = 109`.**
+
+`M` (largest component, L2) per shell:
+
+| `t` | | [1.34, 1.79) | [1.79, 2.25) | [2.25, 3) | [3, 5) | [5, 8) | [8, ∞) |
+|---|---|---|---|---|---|---|---|
+| 32 | BSSN | 2.1e-4 | 8.3e-6 | 3.7e-6 | 1.3e-6 | 4.2e-7 | 4.1e-8 |
+| 32 | Z4c | 1.1e-4 | 8.0e-6 | 3.5e-6 | 1.2e-6 | 4.2e-7 | 5.7e-8 |
+| 64 | BSSN | 4.7e-4 | 1.9e-4 | 8.9e-5 | 3.2e-5 | 9.9e-6 | 1.3e-6 |
+| 64 | Z4c | 3.6e-4 | 1.2e-4 | 5.5e-5 | 1.9e-5 | 5.4e-6 | 7.6e-7 |
+| 96 | BSSN | 1.5e-2 | 6.0e-3 | 2.7e-3 | 9.8e-4 | 2.7e-4 | 3.7e-5 |
+| 96 | Z4c | 6.2e-3 | 2.5e-3 | 1.1e-3 | 3.9e-4 | 1.1e-4 | 1.3e-5 |
+
+and `ℋ` per shell:
+
+| `t` | | [1.34, 1.79) | [1.79, 2.25) | [2.25, 3) | [3, 5) | [5, 8) | [8, ∞) |
+|---|---|---|---|---|---|---|---|
+| 32 | BSSN | 8.2e-5 | 1.2e-6 | 2.4e-7 | 1.4e-7 | 7.0e-8 | 1.0e-8 |
+| 32 | Z4c | 3.6e-4 | 6.9e-6 | 2.4e-6 | 1.2e-6 | 6.4e-7 | 8.0e-8 |
+| 96 | BSSN | 2.6e-4 | 8.7e-5 | 3.6e-5 | 1.0e-5 | 2.0e-6 | 1.5e-7 |
+| 96 | Z4c | 1.9e-3 | 5.8e-4 | 2.4e-4 | 8.0e-5 | 2.2e-5 | 3.1e-6 |
+
+The horizon (`M_irr` − Kerr, `J − Ma`):
+
+| `t` | BSSN `M_irr` | BSSN `J` | Z4c `M_irr` | Z4c `J` |
+|---|---|---|---|---|
+| 64 | +8.1e-6 | −2.1e-5 | −1.4e-5 | +1.3e-5 |
+| 96 | −2.3e-5 | +1.3e-5 | −5.0e-5 | +3.6e-5 |
+| 108 | — | — | −6.1e-5 | +5.1e-5 |
+
+- **The same mode.** It appears in every shell with nearly BSSN's growth.
+  `M` in [2.25, 3) grows ×20 from `t = 64` to `t = 96`, where BSSN's grows
+  ×30. It is about 2.5× lower than BSSN's throughout.
+- **`Θ` does not damp it.** `ℋ` outside the horizon is 5–10× *higher* than
+  BSSN's from `t ≈ 30` on. `κ₁ = 0.02` is far too weak against an e-folding
+  time of about 10 M: it gives `ακ₁ ≈ 0.02/M`.
+- **The blow-up.** At `t = 108` the horizon was still Kerr's to `6·10⁻⁵`.
+  At `t = 109` everything was NaN; `max|K̂|` had jumped from 28 to 34 in the
+  last M, with `χ_min ≈ 7·10⁻³` and `α` at its floor (54 000 caps per chunk).
+  So it began deep inside the horizon.
+
+Neither formulation is the cause, then. The mode is common to both, and the
+remaining candidates are the ones listed for BSSN: the lapse floor with the
+`A` equation's `Adv[α]/(fα)`, the caps, the dissipation, `α_driver` and `η`.
+
+### The growing mode under five changes (added 2026-10-10)
+
+Ten runs (Symmetry jobs 572688–572697, one H200 each) use the comparison
+hole and mesh, with one change each, in both formulations (`output/`,
+`variants_table.py`). The table gives `M` (L2, largest component) in
+[2.25, 3) at `t = 32`, its growth factor from `t = 64` to `t = 96`, how long
+the run lasted, and the last horizon (`M_irr` − Kerr, `J − Ma`):
+
+| run | `M`, t = 32 | ×, 64 → 96 | end | horizon at end |
+|---|---|---|---|---|
+| BSSN, base | 3.7e-6 | 31 | 128 | −8.6e-3, +1.1e-2 |
+| Z4c, base | 3.5e-6 | 20 | NaN at 109 | −6.1e-5, +5.1e-5 (t = 108) |
+| BSSN, `α_driver = 0` | 1.1e-5 | 24 | 128 | −1.2e-2, +1.5e-2 |
+| Z4c, `α_driver = 0` | 1.1e-5 | 15 | 128 | −5.8e-4, +9.1e-4 |
+| BSSN, `ε_KO = 0.5` | 3.8e-6 | 31 | NaN at 115 | −2.1e-4, +2.1e-4 (t = 112) |
+| Z4c, `ε_KO = 0.5` | 3.7e-6 | — | NaN at 93 | −8.1e-5, +7.3e-5 (t = 92) |
+| BSSN, `η = 2` | 1.6e-6 | 24 | NaN at 128 | −2.7e-4, +4.1e-4 (t = 124) |
+| Z4c, `η = 2` | 1.5e-6 | 16 | NaN at 102 | −6.8e-5, +5.6e-5 (t = 100) |
+| BSSN, `α_min = 10⁻²` | — | — | NaN at 16 | — |
+| Z4c, `α_min = 10⁻²` | — | — | NaN at 5 | — |
+| BSSN, `h = 1/16` | 5.8e-5 | 19 | NaN at 109 | −1.2e-2, +1.7e-2 (t = 108) |
+| Z4c, `h = 1/16` | 6.4e-5 | — | NaN at 86 | −6.7e-3, +5.6e-3 (t = 84) |
+
+- **No change removes the mode.** Every run that lasts shows it, with an
+  e-folding time of 9–12 M.
+- **What changes its amplitude or rate:**
+  - `η = 2` lowers its amplitude about 2.5× and its rate a little;
+  - `α_driver = 0` slows it most, ×15 in Z4c, and only that Z4c run
+    reaches `t = 128`;
+  - more dissipation changes nothing but the crash time;
+  - a higher lapse floor is much worse.
+- **It is a continuum mode, seeded by truncation error.** Halving the
+  spacing lowers its amplitude at `t = 32` by 16 (5.8e-5 → 3.7e-6, order 4)
+  and leaves its rate as it was (×19 against ×31 over the same interval, the
+  coarser run already near its crash).
+- **It lives in the constraints, not in the state.** In [2.25, 3) the lapse's
+  error stays at 2.4e-5 and the state's at about 2e-3 from `t = 32` to
+  `t = 96`, while `M` grows by 700.
+
+**Where it starts** (`levels.csv` of the base runs). Each refinement level
+here is a cube shell: L0 is `[64, 128]`, next to the outer boundary, and L5
+is `[0, 4]`. The momentum constraint first exceeds 10× its minimum at:
+
+| level | BSSN | Z4c |
+|---|---|---|
+| L3, [8, 16] | t ≈ 15 | t ≈ 16 |
+| L2, [16, 32] | t ≈ 27 | t ≈ 28 |
+| L1, [32, 64] | t ≈ 46 | t ≈ 48 |
+| L0, [64, 128] | t ≈ 85 | t ≈ 87 |
+
+- **The source is near the hole.** The onset is a front moving outward at
+  1–1.5, approaching the lapse's gauge speed `√(fα) → √2`. The region at
+  the outer boundary is flat at its truncation level (2e-12) until the front
+  arrives at `t ≈ 80`, so the boundary is not the source within these runs:
+  anything it sends back reaches the horizon only after `t ≈ 170`.
+- **Behind the front every level grows at the same rate,** ×2.3 per 8 M from
+  `t ≈ 56`, largest nearest the hole.
+
+The open question is what in this system admits a growing
+constraint-violating mode that TreeGH's does not. The candidates:
+- the fully advected, `fixAdvectionTerms` gauge;
+- the lapse floor's region deep inside;
+- the smoothed interior's source, which is not vacuum.
+
+The next tests that would separate them:
+- the same hole with McLachlan's un-advected gauge (as
+  `~/Cactus/par/ks-mclachlan.par` is written);
+- a larger smoothing radius;
+- a run whose exterior box excludes the hole altogether.
+
+### The gauge is the cause (added 2026-10-11)
+
+Six more runs (jobs 572771–572776) use the comparison hole and mesh again, in
+the layout of the table above:
+
+| run | `M`, t = 32 | ×, 64 → 96 | end | horizon at end |
+|---|---|---|---|---|
+| BSSN, `ε = 1.4` | 4.7e-6 | 25 | 128 | −6.8e-3, +9.2e-3 |
+| Z4c, `ε = 1.4` | 4.1e-6 | 18 | 128 | −4.0e-4, +5.6e-4 |
+| **BSSN, un-advected gauge** | 7.6e-5 | **1.0** | 128 | −7.9e-3, +1.9e-2 |
+| **Z4c, un-advected gauge** | 8.9e-5 | **0.6** | 128 | −7.9e-4, +8.4e-4 |
+| Z4c, `κ₁ = 0.1` | 1.1e-6 | 3.0 | NaN at 109 | −2.0e-5, +2.4e-5 (t = 108) |
+| Z4c, `κ₁ = 0.5` | 2.1e-7 | 1.3 | NaN at 109 | +1.2e-6, +7.2e-6 (t = 108) |
+
+- **The growing mode is the fully advected gauge's.** With McLachlan's
+  un-advected gauge (`advect_lapse = advect_shift = fix = 0`,
+  `ks-mclachlan.par`'s own) it is gone in both formulations:
+  - `M` in [2.25, 3) stays at about 1e-5 from `t = 64` to `128`;
+  - `H` stays at about 1e-6 everywhere;
+  - the lapse leaves its floor (`α_min` rises from `10⁻³` to 0.04–0.05):
+    a trumpet forms.
+
+  The price is the usual Γ-driver one. The horizon shrinks in coordinates
+  from `r ≈ 1.6–1.8` to `0.2–0.4`, under 10 cells across at `h = 1/32`, and
+  its mass and spin degrade with it: Z4c's to 8e-4 by `t = 128`, BSSN's `J` to
+  2 %. It needs a finer innermost level, not a different scheme.
+- **Strong damping suppresses the mode too.**
+  - With the advected gauge, Z4c at `κ₁ = 0.1` grows ×3 instead of ×20.
+  - At `κ₁ = 0.5` it grows ×1.3, with the lowest constraints of any run
+    (`M` 2e-7) and the horizon Kerr's to 1e-6 and 7e-6 at `t = 108`.
+- **The smoothing radius is irrelevant**: `ε = 1.4` grows as `ε = 1` does.
+- **A separate failure.** Every Z4c run with the advected gauge, `ε = 1`
+  and `α_driver = 1` stops at the same moment, `108 < t ≤ 109`, whatever
+  `κ₁` is and however small its constraints are: `max|K̂|` rises toward 28
+  with the lapse at its floor. The Z4c runs that did not stop are
+  `α_driver = 0`, `ε = 1.4` and the un-advected gauge. This is the `A`
+  equation's `Adv[α]/(fα)` at the lapse floor again — the term behind the
+  first BSSN blow-up (`CODE.md`, "The lapse's floor") — and not the
+  constraints.
 
 ## Differences from McLachlan
 

@@ -55,6 +55,83 @@ const VARIABLE_NAMES = ("phi", "gt11", "gt12", "gt13", "gt22", "gt23", "gt33",
                         "Xt1", "Xt2", "Xt3", "alpha", "A", "beta1", "beta2", "beta3",
                         "B1", "B2", "B3")
 
+# --- formulations ---------------------------------------------------------------
+
+"""
+    Formulation
+
+Which system of equations a case evolves: [`BSSN`](@ref) or [`Z4c`](@ref).
+Both use the same 25-variable layout of [`NV`](@ref), reinterpreting two slots,
+and Z4c appends `Θ`:
+
+| slot | `BSSN()` | `Z4c()` |
+|---|---|---|
+| 1 | `φ = ln(γ)/12` | `χ = γ^{−1/3}` |
+| 8 | `K` | `K̂ = K − 2Θ` |
+| 26 | — | `Θ` |
+
+so that every other offset (`OGT`, `OAT`, `OXT`, `IALPHA`, …) means the same in
+both. The formulation is an `isbits` kernel argument; the kernels dispatch on it.
+"""
+abstract type Formulation end
+
+"""
+    BSSN()
+
+McLachlan's `ML_BSSN`, φ method ([`bssn_rhs_point`](@ref)).
+"""
+struct BSSN <: Formulation end
+
+"""
+    Z4c(; κ1 = 1//50, κ2 = 0)
+    Z4c{T}(; κ1, κ2)
+
+The Z4c formulation of Hilditch et al., PRD 88, 084057 (2013), arXiv:1212.2901,
+eqs. (1)–(16), as SpacetimeX's `Z4c` thorn implements it, with the constraint
+damping parameters `κ₁` and `κ₂` (the paper's `0.02` and `0`)
+([`z4c_rhs_point`](@ref)).
+"""
+struct Z4c{T} <: Formulation
+    κ1::T
+    κ2::T
+end
+
+function Z4c{T}(; κ1=T(1) / T(50), κ2=zero(T)) where {T}
+    T(κ1) ≥ 0 || throw(ArgumentError(
+        "the damping parameter κ1 must be non-negative, got $κ1"))
+    T(κ2) > -1 || throw(ArgumentError(
+        "the damping parameter κ2 must be greater than −1, got $κ2"))
+    return Z4c{T}(T(κ1), T(κ2))
+end
+
+Z4c(; kwargs...) = Z4c{Float64}(; kwargs...)
+
+"""
+    nvars(formulation) -> Int
+
+The number of evolved variables: 25 for [`BSSN`](@ref), 26 for [`Z4c`](@ref).
+"""
+nvars(::BSSN) = NV
+nvars(::Z4c) = NV + 1
+nvars(::Type{BSSN}) = NV
+nvars(::Type{<:Z4c}) = NV + 1
+
+const ICHI = 1                  # χ, Z4c's slot 1
+const ITHETA = 26               # Θ, Z4c only
+
+"""
+    variable_names(formulation) -> Tuple
+
+The evolved variables' names in packing order.
+"""
+variable_names(::BSSN) = VARIABLE_NAMES
+variable_names(::Z4c) = ("chi", VARIABLE_NAMES[2:7]..., "Khat", VARIABLE_NAMES[9:NV]...,
+                         "Theta")
+
+# A formulation in another number type, for the lanes.
+@inline _form_in(::Type{V}, f::BSSN) where {V} = f
+@inline _form_in(::Type{V}, f::Z4c) where {V} = Z4c{V}(V(f.κ1), V(f.κ2))
+
 """
     sym_index(i, j) -> Int
 
@@ -151,7 +228,8 @@ end
 # --- the gauge --------------------------------------------------------------------
 
 """
-    BSSNGauge{T}(; f = 2, n = 1, α_driver = 1, C = 3//4, η = 1)
+    BSSNGauge{T}(; f = 2, n = 1, α_driver = 1, C = 3//4, η = 1,
+                 advect_lapse = true, advect_shift = true, fix = true)
 
 The coefficients of the one gauge this package evolves: 1+log slicing and
 the Γ-driver shift, each with its time derivative evolved (`A` and `B^i`),
@@ -167,6 +245,13 @@ equations too:
 so that `A = (β·∂α − ∂ₜα)/(f αⁿ)` and `B^i = (∂ₜβ^i − β·∂β^i)/C`. The defaults
 are `ks-mclachlan.par`'s: `harmonicF = 2`, `harmonicN = 1`, `AlphaDriver = 1`,
 `ShiftGammaCoeff = 3/4`, `BetaDriver = 1`.
+
+`advect_lapse`, `advect_shift` and `fix` are McLachlan's `advectLapse`,
+`advectShift` and `fixAdvectionTerms` ([`gauge_rhs`](@ref)). The defaults, all
+on, are the gauge above. All off is `ks-mclachlan.par`'s own (added 2026-10-10
+to locate the growing mode): `∂ₜα = −fαⁿA`, `∂ₜA = dotK − α_driver A`,
+`∂ₜβ^i = C B^i`, `∂ₜB^i = dotΓ̃^i − η B^i`, under which Kerr-Schild is not
+stationary.
 """
 struct BSSNGauge{T}
     f::T
@@ -174,20 +259,55 @@ struct BSSNGauge{T}
     α_driver::T
     C::T
     η::T
+    advect_lapse::T              # McLachlan's advectLapse, 0 or 1
+    advect_shift::T              # advectShift, 0 or 1
+    fix::T                       # fixAdvectionTerms, 0 or 1
 end
 
-function BSSNGauge{T}(; f=2, n::Integer=1, α_driver=1, C=3 // 4, η=1) where {T}
+function BSSNGauge{T}(; f=2, n::Integer=1, α_driver=1, C=3 // 4, η=1,
+                      advect_lapse=true, advect_shift=true, fix=true) where {T}
     T(f) > 0 || throw(ArgumentError("the lapse coefficient f must be positive, got $f"))
     n ≥ 0 || throw(ArgumentError("the lapse power n must be non-negative, got $n"))
     T(C) > 0 || throw(ArgumentError("the shift coefficient C must be positive, got $C"))
-    return BSSNGauge{T}(T(f), Int(n), T(α_driver), T(C), T(η))
+    b(x) = x ? one(T) : zero(T)
+    return BSSNGauge{T}(T(f), Int(n), T(α_driver), T(C), T(η), b(Bool(advect_lapse)),
+                        b(Bool(advect_shift)), b(Bool(fix)))
 end
 
 BSSNGauge(; kwargs...) = BSSNGauge{Float64}(; kwargs...)
 
 # The gauge in another number type, for the lanes (a `Vec` coefficient).
 @inline _gauge_in(::Type{V}, g::BSSNGauge) where {V} =
-    BSSNGauge{V}(V(g.f), g.n, V(g.α_driver), V(g.C), V(g.η))
+    BSSNGauge{V}(V(g.f), g.n, V(g.α_driver), V(g.C), V(g.η), V(g.advect_lapse),
+                 V(g.advect_shift), V(g.fix))
+
+"""
+    gauge_rhs(gauge, u, adv, dotK, dotXt) -> (rhs_α, rhs_A, rhs_β, rhs_B)
+
+The gauge's right-hand side, McLachlan's `ML_BSSN` with the switches of
+[`BSSNGauge`](@ref) (`aL = advect_lapse`, `aS = advect_shift`, `x = fix`, each
+0 or 1): `dotK` and `dotXt` are `∂ₜK` (Z4c: `∂ₜK̂`) and `∂ₜΓ̃^i` without
+advection, and `adv` the advection of every variable.
+
+    ∂ₜα   = −f αⁿ A + aL Adv[α]
+    ∂ₜA   = dotK + x Adv[K] − α_driver (A − x aL Adv[α]/(f αⁿ)) + (1 − x) aL Adv[A]
+    ∂ₜβ^i = C B^i + aS Adv[β^i]
+    ∂ₜB^i = dotΓ̃^i + x Adv[Γ̃^i] − η (B^i + x aS Adv[β^i]/C) + (1 − x) aS Adv[B^i]
+"""
+@inline function gauge_rhs(gauge::BSSNGauge, u, adv, dotK, dotXt)
+    aL, aS, x = gauge.advect_lapse, gauge.advect_shift, gauge.fix
+    α = u[IALPHA]
+    A = u[IA]
+    fαn = gauge.f * _ipow(α, gauge.n)
+    rhs_α = -fαn * A + aL * adv[IALPHA]
+    rhs_A = dotK + x * adv[ITRK] - gauge.α_driver * (A - x * aL * adv[IALPHA] / fαn) +
+            (1 - x) * aL * adv[IA]
+    rhs_β = @t3 a gauge.C * u[OB + a] + aS * adv[OBETA + a]
+    rhs_B = @t3 a (dotXt[a] + x * adv[OXT + a] -
+                   gauge.η * (u[OB + a] + x * aS * adv[OBETA + a] / gauge.C) +
+                   (1 - x) * aS * adv[OB + a])
+    return rhs_α, rhs_A, rhs_β, rhs_B
+end
 
 # --- geometry -----------------------------------------------------------------------
 
@@ -201,10 +321,21 @@ and with its last index raised (`Gtlu[a][b][c]`), and `Γ̃n^i = γ̃^{jk} Γ̃^
 McLachlan's `Xtn`, which is used wherever `Γ̃^i` is not differentiated.
 """
 @inline function bssn_geometry(::Type{T}, u, d1) where {T}
+    geo = conformal_geometry(T, u, d1)
+    return (; geo..., em4phi=exp(-4 * u[IPHI]))
+end
+
+"""
+    conformal_geometry(T, u, d1) -> NamedTuple
+
+The part of [`bssn_geometry`](@ref) that does not depend on the conformal
+factor, shared by BSSN and Z4c: `γ̃_ij`, `γ̃^{ij}`, `Γ̃_abc`, `Γ̃^a_bc`,
+`Γ̃_ab^c` and `Γ̃n^i` (Z4c's `Γ̃_d^i`).
+"""
+@inline function conformal_geometry(::Type{T}, u, d1) where {T}
     half = T(1) / T(2)
     gt = _gt6(u)
     gtu, _ = sym_inverse(gt)
-    em4phi = exp(-4 * u[IPHI])
     # ∂_c γ̃_ab
     dgt = @t3 c (@s3 a b d1[c][OGT + sym_index(a, b)])
     # Γ̃_abc = ½ (∂_c γ̃_ab + ∂_b γ̃_ac − ∂_a γ̃_bc)
@@ -215,7 +346,7 @@ McLachlan's `Xtn`, which is used wherever `Γ̃^i` is not differentiated.
     # Γ̃_ab^c = γ̃^{cd} Γ̃_abd
     Gtlu = @t3 a (@t3 b (@t3 c (@Σ3 d gtu[sym_index(c, d)] * Gtl[a][sym_index(b, d)])))
     Xtn = @t3 a (@Σ3 b (@Σ3 c gtu[sym_index(b, c)] * Gt[a][sym_index(b, c)]))
-    return (; gt, gtu, em4phi, Gtl, Gt, Gtlu, Xtn)
+    return (; gt, gtu, Gtl, Gt, Gtlu, Xtn)
 end
 
 """
@@ -226,18 +357,8 @@ and `Rphi`: the conformal part differentiates the **evolved** `Γ̃^i` and uses
 `Γ̃n^i` elsewhere.
 """
 @inline function bssn_ricci(::Type{T}, u, d1, d2, geo) where {T}
-    half = T(1) / T(2)
-    (; gt, gtu, Gtl, Gt, Gtlu, Xtn) = geo
-    # R̃_ab
-    Rt = @s3 a b (-half * (@Σ3 c (@Σ3 d gtu[sym_index(c, d)] *
-                                         d2[sym_index(c, d)][OGT + sym_index(a, b)])) +
-                  half * (@Σ3 c gt[sym_index(c, a)] * d1[b][OXT + c] +
-                                gt[sym_index(c, b)] * d1[a][OXT + c]) +
-                  half * (@Σ3 c Xtn[c] * (Gtl[a][sym_index(b, c)] +
-                                          Gtl[b][sym_index(a, c)])) +
-                  (@Σ3 c (@Σ3 d Gt[c][sym_index(a, d)] * Gtlu[b][c][d] +
-                                Gt[c][sym_index(b, d)] * Gtlu[a][c][d] +
-                                Gt[c][sym_index(a, d)] * Gtlu[c][b][d])))
+    (; gt, gtu, Gt) = geo
+    Rt = conformal_ricci(T, d1, d2, geo)
     # D̃_a D̃_b φ and ∂_a φ
     dphi = @t3 a d1[a][IPHI]
     cdphi2 = @s3 a b (d2[sym_index(a, b)][IPHI] -
@@ -247,6 +368,27 @@ and `Rphi`: the conformal part differentiates the **evolved** `Γ̃^i` and uses
     Rphi = @s3 a b (-2 * cdphi2[sym_index(a, b)] - 2 * gt[sym_index(a, b)] * tr_cdphi2 +
                     4 * dphi[a] * dphi[b] - 4 * gt[sym_index(a, b)] * dphi2)
     return @s3 a b Rt[sym_index(a, b)] + Rphi[sym_index(a, b)]
+end
+
+"""
+    conformal_ricci(T, d1, d2, geo) -> NTuple{6}
+
+`R̃_ij`, the conformal metric's part of the Ricci tensor, shared by BSSN and Z4c
+(McLachlan's `Rt`, Hilditch et al.'s eq. 9): it differentiates the **evolved**
+`Γ̃^i` and uses `Γ̃n^i` elsewhere.
+"""
+@inline function conformal_ricci(::Type{T}, d1, d2, geo) where {T}
+    half = T(1) / T(2)
+    (; gt, gtu, Gtl, Gt, Gtlu, Xtn) = geo
+    return @s3 a b (-half * (@Σ3 c (@Σ3 d gtu[sym_index(c, d)] *
+                                           d2[sym_index(c, d)][OGT + sym_index(a, b)])) +
+                    half * (@Σ3 c gt[sym_index(c, a)] * d1[b][OXT + c] +
+                                  gt[sym_index(c, b)] * d1[a][OXT + c]) +
+                    half * (@Σ3 c Xtn[c] * (Gtl[a][sym_index(b, c)] +
+                                            Gtl[b][sym_index(a, c)])) +
+                    (@Σ3 c (@Σ3 d Gt[c][sym_index(a, d)] * Gtlu[b][c][d] +
+                                  Gt[c][sym_index(b, d)] * Gtlu[a][c][d] +
+                                  Gt[c][sym_index(a, d)] * Gtlu[c][b][d])))
 end
 
 # `Ã^a_b = γ̃^{ac} Ã_cb`, all nine.
@@ -326,11 +468,7 @@ and `∂∂` of `φ, γ̃, α, β`.
                       twothirds * At[sym_index(a, b)] * divβ + adv[OAT + sym_index(a, b)])
 
     # the gauge
-    fαn = gauge.f * _ipow(α, gauge.n)
-    rhs_α = -fαn * A + adv[IALPHA]
-    rhs_A = dottrK + adv[ITRK] - gauge.α_driver * (A - adv[IALPHA] / fαn)
-    rhs_β = @t3 a gauge.C * B[a] + adv[OBETA + a]
-    rhs_B = @t3 a dotXt[a] + adv[OXT + a] - gauge.η * (B[a] + adv[OBETA + a] / gauge.C)
+    rhs_α, rhs_A, rhs_β, rhs_B = gauge_rhs(gauge, u, adv, dottrK, dotXt)
 
     return SVector{NV,T}(rhs_φ, rhs_gt..., rhs_K, rhs_At..., rhs_Xt..., rhs_α, rhs_A,
                          rhs_β..., rhs_B...)
@@ -368,6 +506,181 @@ momentum constraint `M_i = γ̃^{jk}(D̃_k Ã_ij + 6 Ã_ij ∂_kφ) − ⅔ ∂_
     detgt = sym_det(gt) - one(trK)
     return (; H, M, cXt, trAt, detgt)
 end
+
+# --- Z4c ----------------------------------------------------------------------------
+
+# The Z4c pieces both the right-hand side and the constraints need: the
+# physical Ricci tensor `R_ij = R̃_ij + R^χ_ij` (Hilditch et al. eqs. 7–9) and
+# `D_iD_jα` with the physical Christoffels
+# `Γ^k_ij = Γ̃^k_ij − (1/2χ)(δ^k_i ∂_jχ + δ^k_j ∂_iχ − γ̃_ij γ̃^{kl}∂_lχ)`.
+@inline function _z4c_curvature(::Type{T}, u, d1, d2, geo) where {T}
+    half = T(1) / T(2)
+    quarter = T(1) / T(4)
+    threequarters = T(3) / T(4)
+    (; gt, gtu, Gt) = geo
+    χ = u[ICHI]
+    iχ = one(χ) / χ
+    dχ = @t3 a d1[a][ICHI]
+    dα = @t3 a d1[a][IALPHA]
+    # D̃_aD̃_bχ
+    ddχ = @s3 a b (d2[sym_index(a, b)][ICHI] - (@Σ3 c Gt[c][sym_index(a, b)] * dχ[c]))
+    tr_ddχ = @Σ3 a (@Σ3 b gtu[sym_index(a, b)] * ddχ[sym_index(a, b)])
+    dχ2 = @Σ3 a (@Σ3 b gtu[sym_index(a, b)] * dχ[a] * dχ[b])
+    Rt = conformal_ricci(T, d1, d2, geo)
+    R = @s3 a b (Rt[sym_index(a, b)] + half * iχ * ddχ[sym_index(a, b)] +
+                 half * iχ * gt[sym_index(a, b)] * tr_ddχ -
+                 quarter * iχ * iχ * dχ[a] * dχ[b] -
+                 threequarters * iχ * iχ * gt[sym_index(a, b)] * dχ2)
+    trR = χ * (@Σ3 a (@Σ3 b gtu[sym_index(a, b)] * R[sym_index(a, b)]))
+    dχdα = @Σ3 a (@Σ3 b gtu[sym_index(a, b)] * dχ[a] * dα[b])
+    DDα = @s3 a b (d2[sym_index(a, b)][IALPHA] - (@Σ3 c Gt[c][sym_index(a, b)] * dα[c]) +
+                   half * iχ * (dα[a] * dχ[b] + dα[b] * dχ[a] - gt[sym_index(a, b)] * dχdα))
+    trDDα = χ * (@Σ3 a (@Σ3 b gtu[sym_index(a, b)] * DDα[sym_index(a, b)]))
+    return (; R, trR, DDα, trDDα, iχ, dχ, dα)
+end
+
+"""
+    z4c_rhs_point(T, u, d1, d2, adv, gauge, z4c::Z4c) -> SVector{26,T}
+
+The Z4c right-hand side at one point, without dissipation, in the layout and
+with the arguments of [`bssn_rhs_point`](@ref): Hilditch et al., PRD 88,
+084057 (2013), eqs. (1)–(6), as SpacetimeX's `Z4c` thorn writes them
+(`z4c_vars.hxx`), with `K = K̂ + 2Θ` and `Γ̃_d^i = γ̃^{jk}Γ̃^i_jk`:
+
+    ∂ₜχ    = ⅔ χ (α K − ∂_kβ^k)
+    ∂ₜγ̃_ij = −2α Ã_ij + γ̃_ik ∂_jβ^k + γ̃_jk ∂_iβ^k − ⅔ γ̃_ij ∂_kβ^k
+    ∂ₜK̂    = −D^iD_iα + α (Ã_ijÃ^ij + ⅓K²) + α κ₁ (1 − κ₂) Θ
+    ∂ₜÃ_ij = χ [−D_iD_jα + α R_ij]^TF + α (K Ã_ij − 2 Ã_ikÃ^k_j)
+             + Ã_ik ∂_jβ^k + Ã_jk ∂_iβ^k − ⅔ Ã_ij ∂_kβ^k
+    ∂ₜΓ̃^i  = −2Ã^ij∂_jα + 2α (Γ̃^i_jkÃ^jk − (3/2χ) Ã^ij∂_jχ − ⅓ γ̃^ij ∂_j(2K̂ + Θ))
+             + γ̃^jk∂_j∂_kβ^i + ⅓ γ̃^ij∂_j∂_kβ^k − Γ̃_d^j ∂_jβ^i + ⅔ Γ̃_d^i ∂_jβ^j
+             − 2α κ₁ (Γ̃^i − Γ̃_d^i)
+    ∂ₜΘ    = ½ α (R − Ã_ijÃ^ij + ⅔ K²) − α κ₁ (2 + κ₂) Θ
+
+each plus its upwinded advection `β·∂u`, as SpacetimeX's `apply_upwind_diss`
+adds it. The gauge is [`BSSNGauge`](@ref)'s, with `A` following `K̂`:
+`∂ₜA = ∂ₜK̂ − α_driver (A − β·∂α/(f αⁿ))`, so that a stationary solution with
+`Θ = 0` is a fixed point of all 26 equations.
+"""
+@inline function z4c_rhs_point(::Type{T}, u, d1, d2, adv, gauge::BSSNGauge,
+                               z4c::Z4c) where {T}
+    half = T(1) / T(2)
+    third = T(1) / T(3)
+    twothirds = T(2) / T(3)
+    threehalves = T(3) / T(2)
+    geo = conformal_geometry(T, u, d1)
+    (; gt, gtu, Gt, Xtn) = geo
+    At = _At6(u)
+    χ = u[ICHI]
+    Kh = u[ITRK]
+    Θ = u[ITHETA]
+    K = Kh + 2 * Θ
+    α = u[IALPHA]
+    A = u[IA]
+    B = @t3 a u[OB + a]
+    dKh = @t3 a d1[a][ITRK]
+    dΘ = @t3 a d1[a][ITHETA]
+    dβ = @t3 a (@t3 b d1[b][OBETA + a])        # dβ[a][b] = ∂_b β^a
+    divβ = @Σ3 a dβ[a][a]
+    κ1, κ2 = z4c.κ1, z4c.κ2
+
+    (; R, trR, DDα, trDDα, iχ, dχ, dα) = _z4c_curvature(T, u, d1, d2, geo)
+    Atm = _Atm(gtu, At)
+    Atu = @s3 a b (@Σ3 c Atm[a][c] * gtu[sym_index(c, b)])
+    AtAt = @Σ3 a (@Σ3 b Atm[a][b] * Atm[b][a])
+
+    rhs_χ = twothirds * χ * (α * K - divβ) + adv[ICHI]
+
+    rhs_gt = @s3 a b (-2 * α * At[sym_index(a, b)] +
+                      (@Σ3 c gt[sym_index(a, c)] * dβ[c][b] + gt[sym_index(b, c)] * dβ[c][a]) -
+                      twothirds * gt[sym_index(a, b)] * divβ + adv[OGT + sym_index(a, b)])
+
+    dotXt = @t3 a (-2 * (@Σ3 b Atu[sym_index(a, b)] * dα[b]) +
+                   2 * α * ((@Σ3 b (@Σ3 c Gt[a][sym_index(b, c)] * Atu[sym_index(b, c)])) -
+                            threehalves * iχ * (@Σ3 b Atu[sym_index(a, b)] * dχ[b]) -
+                            third * (@Σ3 b gtu[sym_index(a, b)] * (2 * dKh[b] + dΘ[b]))) +
+                   (@Σ3 b (@Σ3 c gtu[sym_index(b, c)] *
+                                 d2[sym_index(b, c)][OBETA + a])) +
+                   third * (@Σ3 b (@Σ3 c gtu[sym_index(a, b)] *
+                                         d2[sym_index(b, c)][OBETA + c])) -
+                   (@Σ3 b Xtn[b] * dβ[a][b]) + twothirds * Xtn[a] * divβ -
+                   2 * α * κ1 * (u[OXT + a] - Xtn[a]))
+    rhs_Xt = @t3 a dotXt[a] + adv[OXT + a]
+
+    dotKh = -trDDα + α * (AtAt + third * K * K) + α * κ1 * (1 - κ2) * Θ
+    rhs_Kh = dotKh + adv[ITRK]
+
+    S = @s3 a b (-DDα[sym_index(a, b)] + α * R[sym_index(a, b)])
+    trS = @Σ3 a (@Σ3 b gtu[sym_index(a, b)] * S[sym_index(a, b)])
+    rhs_At = @s3 a b (χ * (S[sym_index(a, b)] - third * gt[sym_index(a, b)] * trS) +
+                      α * (K * At[sym_index(a, b)] -
+                           2 * (@Σ3 c At[sym_index(a, c)] * Atm[c][b])) +
+                      (@Σ3 c At[sym_index(a, c)] * dβ[c][b] + At[sym_index(b, c)] * dβ[c][a]) -
+                      twothirds * At[sym_index(a, b)] * divβ + adv[OAT + sym_index(a, b)])
+
+    rhs_Θ = half * α * (trR - AtAt + twothirds * K * K) - α * κ1 * (2 + κ2) * Θ +
+            adv[ITHETA]
+
+    rhs_α, rhs_A, rhs_β, rhs_B = gauge_rhs(gauge, u, adv, dotKh, dotXt)
+
+    return SVector{NV + 1,T}(rhs_χ, rhs_gt..., rhs_Kh, rhs_At..., rhs_Xt..., rhs_α, rhs_A,
+                             rhs_β..., rhs_B..., rhs_Θ)
+end
+
+"""
+    z4c_constraints_point(T, u, d1, d2) -> (; H, M, cXt, trAt, detgt, Θ)
+
+The Z4c constraints, normalized as [`bssn_constraints_point`](@ref)'s — which
+are the ADM ones, so that a norm means the same in BSSN, Z4c and
+TreeGeneralizedHarmonic: `H = R − Ã_ijÃ^ij + ⅔K²`,
+`M_i = γ̃^{jk}(D̃_kÃ_ij − (3/2χ) Ã_ij ∂_kχ) − ⅔ ∂_i K` (Hilditch et al.'s
+`M̃^i` is `γ̃^{ij}M_j`), `Γ̃_d^i − Γ̃^i` (twice their `Z̃^i`), the trace of `Ã`,
+`det γ̃ − 1`, and `Θ`.
+"""
+@inline function z4c_constraints_point(::Type{T}, u, d1, d2) where {T}
+    twothirds = T(2) / T(3)
+    threehalves = T(3) / T(2)
+    geo = conformal_geometry(T, u, d1)
+    (; gt, gtu, Gt, Xtn) = geo
+    At = _At6(u)
+    Θ = u[ITHETA]
+    K = u[ITRK] + 2 * Θ
+    (; trR, iχ, dχ) = _z4c_curvature(T, u, d1, d2, geo)
+    Atm = _Atm(gtu, At)
+    AtAt = @Σ3 a (@Σ3 b Atm[a][b] * Atm[b][a])
+    H = trR - AtAt + twothirds * K * K
+    M = @t3 a ((@Σ3 b (@Σ3 c gtu[sym_index(b, c)] *
+                             (d1[c][OAT + sym_index(a, b)] -
+                              (@Σ3 d Gt[d][sym_index(c, a)] * At[sym_index(d, b)] +
+                                     Gt[d][sym_index(c, b)] * At[sym_index(a, d)]) -
+                              threehalves * iχ * At[sym_index(a, b)] * dχ[c]))) -
+               twothirds * (d1[a][ITRK] + 2 * d1[a][ITHETA]))
+    cXt = @t3 a Xtn[a] - u[OXT + a]
+    trAt = @Σ3 a Atm[a][a]
+    detgt = sym_det(gt) - one(Θ)
+    return (; H, M, cXt, trAt, detgt, Θ)
+end
+
+# --- the formulation's names for one thing --------------------------------------------
+
+"""
+    state_rhs_point(formulation, T, u, d1, d2, adv, gauge)
+    state_constraints_point(formulation, T, u, d1, d2)
+    state_from_metric(formulation, g, dg, gauge)
+
+[`bssn_rhs_point`](@ref) or [`z4c_rhs_point`](@ref), and so on, by the
+formulation: what the kernels call. The constraints are a `NamedTuple` with
+`Θ`, which is zero for BSSN.
+"""
+@inline state_rhs_point(::BSSN, ::Type{T}, u, d1, d2, adv, gauge) where {T} =
+    bssn_rhs_point(T, u, d1, d2, adv, gauge)
+@inline state_rhs_point(f::Z4c, ::Type{T}, u, d1, d2, adv, gauge) where {T} =
+    z4c_rhs_point(T, u, d1, d2, adv, gauge, f)
+
+@inline state_constraints_point(::BSSN, ::Type{T}, u, d1, d2) where {T} =
+    (; bssn_constraints_point(T, u, d1, d2)..., Θ=zero(T))
+@inline state_constraints_point(::Z4c, ::Type{T}, u, d1, d2) where {T} =
+    z4c_constraints_point(T, u, d1, d2)
 
 # --- ADM ↔ BSSN --------------------------------------------------------------------
 
@@ -431,12 +744,48 @@ The lapse and shift are those of the 4-metric, from its inverse:
                           for j in 1:3, k in 1:3, l in 1:3) for i in 1:3)
 
     fαn = gauge.f * _ipow(α, gauge.n)
-    A = (sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
-    B = SVector{3,T}((dβ[i, 1] - sum(β[k] * dβ[i, k + 1] for k in 1:3)) / gauge.C
+    A = (gauge.advect_lapse * sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
+    B = SVector{3,T}((dβ[i, 1] - gauge.advect_shift * sum(β[k] * dβ[i, k + 1] for k in 1:3)) /
+                     gauge.C
                      for i in 1:3)
 
     p6(M) = (M[1, 1], M[1, 2], M[1, 3], M[2, 2], M[2, 3], M[3, 3])
     return SVector{NV,T}(φ, p6(gt)..., trK, p6(At)..., Xt..., α, A, β..., B...)
+end
+
+@inline state_from_metric(::BSSN, g, dg, gauge) = bssn_from_metric(g, dg, gauge)
+
+"""
+    z4c_from_metric(g, dg, gauge) -> SVector{26}
+
+The Z4c state of a 4-metric at one point: [`bssn_from_metric`](@ref)'s, with
+`χ = γ^{−1/3} = e^{−4φ}`, `K̂ = K` and `Θ = 0`.
+"""
+@inline function z4c_from_metric(g::SMatrix{4,4,T}, dg, gauge::BSSNGauge) where {T}
+    u = bssn_from_metric(g, dg, gauge)
+    return SVector{NV + 1,T}(exp(-4 * u[IPHI]), Tuple(u)[2:NV]..., zero(T))
+end
+
+@inline state_from_metric(::Z4c, g, dg, gauge) = z4c_from_metric(g, dg, gauge)
+
+"""
+    adm_from_state(formulation, u) -> (; γ, K, α, β)
+
+[`adm_from_bssn`](@ref) for either formulation: for Z4c, `γ_ij = γ̃_ij/χ` and
+`K_ij = (Ã_ij + ⅓ γ̃_ij (K̂ + 2Θ))/χ`.
+"""
+@inline adm_from_state(::BSSN, u) = adm_from_bssn(u)
+
+@inline function adm_from_state(::Z4c, u)
+    T = eltype(u)
+    iχ = one(T) / u[ICHI]
+    third = T(1) / T(3)
+    K = u[ITRK] + 2 * u[ITHETA]
+    γ = SMatrix{3,3,T}(iχ * u[OGT + sym_index(i, j)] for i in 1:3, j in 1:3)
+    Kij = SMatrix{3,3,T}(iχ * u[OAT + sym_index(i, j)] + third * γ[i, j] * K
+                         for i in 1:3, j in 1:3)
+    β = SVector{3,T}(u[OBETA + 1], u[OBETA + 2], u[OBETA + 3])
+    return (; γ, K=Kij, α=u[IALPHA], β)
 end
 
 """
@@ -461,15 +810,17 @@ end
 
 """
     BSSNCaps{T}(; α_min = 1e-8, α_max, φ_max, K_max, At_max, Xt_max, A_max,
-                β_max, B_max)
+                β_max, B_max, χ_min = 1e-10, Θ_max)
 
 The bounds the limiter holds the state to, after it has enforced the algebraic
-constraints `det γ̃ = 1` and `tr Ã = 0` ([`bssn_enforce`](@ref)): `α` is clamped
-to `[α_min, α_max]` (McLachlan's `MinimumLapse` is `α_min`), and `|φ|`, `|K|`,
-every `|Ã_ij|`, `|Γ̃^i|`, `|A|`, `|β^i|` and `|B^i|` to the corresponding
-maximum. These exist for the moving puncture: near the smoothed singularity the
-variables grow, and capping them keeps the state valid and the stencils that
-read it finite while dissipation does the rest. Every bound but `α_min`
+constraints `det γ̃ = 1` and `tr Ã = 0` ([`state_enforce`](@ref)): `α` is
+clamped to `[α_min, α_max]` (McLachlan's `MinimumLapse` is `α_min`), and `|K|`
+(Z4c: `|K̂|`), every `|Ã_ij|`, `|Γ̃^i|`, `|A|`, `|β^i|` and `|B^i|` to the
+corresponding maximum. BSSN's `|φ|` is capped at `φ_max`; Z4c's `χ` is floored
+at `χ_min` (SpacetimeX's `chi_floor`) and its `|Θ|` capped at `Θ_max`. These
+exist for the moving puncture: near the smoothed singularity the variables
+grow, and capping them keeps the state valid and the stencils that read it
+finite while dissipation does the rest. Every bound but `α_min` and `χ_min`
 defaults to `Inf`, which is no cap.
 """
 struct BSSNCaps{T}
@@ -482,19 +833,24 @@ struct BSSNCaps{T}
     A_max::T
     β_max::T
     B_max::T
+    χ_min::T
+    Θ_max::T
 end
 
 function BSSNCaps{T}(; α_min=T(1) / T(100_000_000), α_max=T(Inf), φ_max=T(Inf),
                      K_max=T(Inf), At_max=T(Inf), Xt_max=T(Inf), A_max=T(Inf),
-                     β_max=T(Inf), B_max=T(Inf)) where {T}
-    bounds = (α_max, φ_max, K_max, At_max, Xt_max, A_max, β_max, B_max)
+                     β_max=T(Inf), B_max=T(Inf), χ_min=T(1) / T(10_000_000_000),
+                     Θ_max=T(Inf)) where {T}
+    bounds = (α_max, φ_max, K_max, At_max, Xt_max, A_max, β_max, B_max, Θ_max)
     all(b -> T(b) > 0, bounds) || throw(ArgumentError(
         "every cap is a positive bound (Inf for none), got $bounds"))
     0 ≤ T(α_min) < T(α_max) || throw(ArgumentError(
         "the lapse is clamped to [α_min, α_max] with 0 ≤ α_min < α_max, got " *
         "[$α_min, $α_max]"))
+    T(χ_min) > 0 || throw(ArgumentError(
+        "χ is the conformal factor γ^{−1/3} and its floor must be positive, got $χ_min"))
     return BSSNCaps{T}(T(α_min), T(α_max), T(φ_max), T(K_max), T(At_max), T(Xt_max),
-                       T(A_max), T(β_max), T(B_max))
+                       T(A_max), T(β_max), T(B_max), T(χ_min), T(Θ_max))
 end
 
 BSSNCaps(; kwargs...) = BSSNCaps{Float64}(; kwargs...)
@@ -502,7 +858,8 @@ BSSNCaps(; kwargs...) = BSSNCaps{Float64}(; kwargs...)
 @inline _cap(x, m) = clamp(x, -m, m)
 
 """
-    bssn_enforce(u, caps) -> (u′, flags)
+    state_enforce(formulation, u, caps) -> (u′, flags)
+    bssn_enforce(u, caps) = state_enforce(BSSN(), u, caps)
 
 The limited state at one point, scalar only:
 
@@ -515,7 +872,7 @@ The limited state at one point, scalar only:
 `flags` counts what happened: `(reset, capped)`, `reset` being `1` where `γ̃`
 was replaced and `capped` the number of variables a cap changed.
 """
-@inline function bssn_enforce(u::SVector{NV,T}, caps::BSSNCaps) where {T}
+@inline function state_enforce(f::Formulation, u::SVector{N,T}, caps::BSSNCaps) where {N,T}
     third = T(1) / T(3)
     gt = _gt6(u)
     g11, g12, _, g22, _, _ = gt
@@ -530,30 +887,36 @@ was replaced and `capped` the number of variables a cap changed.
     At = (At[1] - third * gt[1] * trAt, At[2] - third * gt[2] * trAt,
           At[3] - third * gt[3] * trAt, At[4] - third * gt[4] * trAt,
           At[5] - third * gt[5] * trAt, At[6] - third * gt[6] * trAt)
-
-    v = SVector{NV,T}(u[IPHI], gt..., u[ITRK], At..., u[OXT + 1], u[OXT + 2], u[OXT + 3],
-                      u[IALPHA], u[IA], u[OBETA + 1], u[OBETA + 2], u[OBETA + 3],
-                      u[OB + 1], u[OB + 2], u[OB + 3])
-    w = SVector{NV,T}(_cap(v[IPHI], caps.φ_max),
-                      v[OGT + 1], v[OGT + 2], v[OGT + 3], v[OGT + 4], v[OGT + 5], v[OGT + 6],
-                      _cap(v[ITRK], caps.K_max),
-                      _cap(v[OAT + 1], caps.At_max), _cap(v[OAT + 2], caps.At_max),
-                      _cap(v[OAT + 3], caps.At_max), _cap(v[OAT + 4], caps.At_max),
-                      _cap(v[OAT + 5], caps.At_max), _cap(v[OAT + 6], caps.At_max),
-                      _cap(v[OXT + 1], caps.Xt_max), _cap(v[OXT + 2], caps.Xt_max),
-                      _cap(v[OXT + 3], caps.Xt_max),
-                      clamp(v[IALPHA], caps.α_min, caps.α_max),
-                      _cap(v[IA], caps.A_max),
-                      _cap(v[OBETA + 1], caps.β_max), _cap(v[OBETA + 2], caps.β_max),
-                      _cap(v[OBETA + 3], caps.β_max),
-                      _cap(v[OB + 1], caps.B_max), _cap(v[OB + 2], caps.B_max),
-                      _cap(v[OB + 3], caps.B_max))
+    # The 24 shared slots 2…25, enforced and then capped; slot 1 and Z4c's Θ by
+    # the formulation.
+    shared = (gt..., u[ITRK], At..., u[OXT + 1], u[OXT + 2], u[OXT + 3], u[IALPHA], u[IA],
+              u[OBETA + 1], u[OBETA + 2], u[OBETA + 3], u[OB + 1], u[OB + 2], u[OB + 3])
+    capped = (gt..., _cap(u[ITRK], caps.K_max),
+              _cap(At[1], caps.At_max), _cap(At[2], caps.At_max), _cap(At[3], caps.At_max),
+              _cap(At[4], caps.At_max), _cap(At[5], caps.At_max), _cap(At[6], caps.At_max),
+              _cap(u[OXT + 1], caps.Xt_max), _cap(u[OXT + 2], caps.Xt_max),
+              _cap(u[OXT + 3], caps.Xt_max),
+              clamp(u[IALPHA], caps.α_min, caps.α_max), _cap(u[IA], caps.A_max),
+              _cap(u[OBETA + 1], caps.β_max), _cap(u[OBETA + 2], caps.β_max),
+              _cap(u[OBETA + 3], caps.β_max),
+              _cap(u[OB + 1], caps.B_max), _cap(u[OB + 2], caps.B_max),
+              _cap(u[OB + 3], caps.B_max))
     ncapped = 0
-    for i in 1:NV
-        ncapped += w[i] != v[i]
+    for i in 1:length(shared)
+        ncapped += capped[i] != shared[i]
     end
+    first, last = _enforce_ends(f, u, caps)
+    ncapped += (first != u[1]) + (last !== nothing && last != u[N])
+    w = last === nothing ? SVector{N,T}(first, capped...) :
+        SVector{N,T}(first, capped..., last)
     return w, (reset=valid ? 0 : 1, capped=ncapped)
 end
+
+@inline _enforce_ends(::BSSN, u, caps) = (_cap(u[IPHI], caps.φ_max), nothing)
+@inline _enforce_ends(::Z4c, u, caps) =
+    (max(u[ICHI], caps.χ_min), _cap(u[ITHETA], caps.Θ_max))
+
+@inline bssn_enforce(u::SVector, caps::BSSNCaps) = state_enforce(BSSN(), u, caps)
 
 # `cbrt` for every type: MultiFloats.jl has no `cbrt` of its own.
 @inline _cbrt(x::Base.IEEEFloat) = cbrt(x)

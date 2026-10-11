@@ -53,8 +53,10 @@ end
 const INTERP_VALUE = ((0, 0, 0),)
 const INTERP_VALUE_GRAD = ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
 
-# The variables the ADM extraction reads: `φ`, `γ̃_ij`, `K` and `Ã_ij`.
-const ADM_VARS = 1:(OAT + 6)
+# The variables the ADM extraction reads: `φ` (or `χ`), `γ̃_ij`, `K` (or `K̂`)
+# and `Ã_ij`, and for Z4c `Θ`.
+adm_vars(::BSSN) = collect(1:(OAT + 6))
+adm_vars(::Z4c) = [collect(1:(OAT + 6)); ITHETA]
 
 """
     bssn_interpolate(fs, xs; q, vars = 1:fs.nvars, derivs = ((0, 0, 0),))
@@ -76,44 +78,56 @@ function bssn_interpolate(fs::FieldSet{T,3}, xs::AbstractArray; q::Integer,
 end
 
 """
-    BSSNADMProvider(fs, q)
+    BSSNADMProvider(fs, q, formulation = BSSN())
 
 The batched ADM provider `ApparentHorizonFinder` and `KorzynskiSpin` consume:
 called with an array of points it returns an array of `ADMVars(γ, ∂γ, K)` of
 the same shape, in `Float64`, from
 
-    γ_ij = e^{4φ} γ̃_ij,   ∂_kγ_ij = e^{4φ} (∂_kγ̃_ij + 4 ∂_kφ γ̃_ij),
-    K_ij = e^{4φ} Ã_ij + ⅓ γ_ij K.
+    γ_ij = ψ γ̃_ij,   ∂_kγ_ij = ψ (∂_kγ̃_ij + γ̃_ij ∂_k ln ψ),   K_ij = ψ Ã_ij + ⅓ γ_ij K,
+
+with `ψ = e^{4φ}` for BSSN and `ψ = 1/χ`, `K = K̂ + 2Θ` for Z4c.
 
 It keeps a one-entry cache keyed on the identity of the query array, because
 `KorzynskiSpin` asks for `γ` and `K` of the same points in two calls.
 """
-mutable struct BSSNADMProvider{F}
+mutable struct BSSNADMProvider{F,P}
     const fs::F
     const q::Int
+    const formulation::P
     lastxs::Any
     lastvals::Any
 end
 
-BSSNADMProvider(fs::FieldSet, q::Integer) =
-    BSSNADMProvider{typeof(fs)}(fs, Int(q), nothing, nothing)
+BSSNADMProvider(fs::FieldSet, q::Integer, formulation::Formulation=BSSN()) =
+    BSSNADMProvider{typeof(fs),typeof(formulation)}(fs, Int(q), formulation, nothing,
+                                                    nothing)
+
+# `ψ` and `∂_k ln ψ` from the interpolated slot 1 and its gradient, and the
+# trace `K`.
+_conformal(::BSSN, v, dv) = (exp(4 * v), 4 .* dv)
+_conformal(::Z4c, v, dv) = (1 / v, -dv ./ v)
 
 function (p::BSSNADMProvider)(xs::AbstractArray)
     p.lastxs === xs && return p.lastvals
-    vals = bssn_interpolate(p.fs, xs; q=p.q, vars=ADM_VARS, derivs=INTERP_VALUE_GRAD)
+    f = p.formulation
+    vars = adm_vars(f)
+    vals = bssn_interpolate(p.fs, xs; q=p.q, vars=vars, derivs=INTERP_VALUE_GRAD)
     R = Float64
     out = similar(xs, ADMVars{Float64})
     for (j, i) in enumerate(eachindex(xs))
-        val(v, k=1) = tofloat64(vals[v, k, j])
-        e4φ = exp(4 * val(IPHI))
+        # variable `v`'s value (`k = 1`) or `∂_{k−1}`; the variables are `vars`,
+        # in order, so `v ≤ 14` is its own row and Θ the last
+        val(v, k=1) = tofloat64(vals[v == ITHETA ? length(vars) : v, k, j])
+        ψ, dlnψ = _conformal(f, val(1), SVector{3,R}(val(1, 2), val(1, 3), val(1, 4)))
         third = 1 / 3
         gt(a, b) = val(OGT + sym_index(a, b))
-        γ = SMatrix{3,3,R}(e4φ * gt(a, b) for a in 1:3, b in 1:3)
-        trK = val(ITRK)
-        K = SMatrix{3,3,R}(e4φ * val(OAT + sym_index(a, b)) + third * γ[a, b] * trK
+        γ = SMatrix{3,3,R}(ψ * gt(a, b) for a in 1:3, b in 1:3)
+        trK = f isa Z4c ? val(ITRK) + 2 * val(ITHETA) : val(ITRK)
+        K = SMatrix{3,3,R}(ψ * val(OAT + sym_index(a, b)) + third * γ[a, b] * trK
                            for a in 1:3, b in 1:3)
-        ∂γ = SArray{Tuple{3,3,3},R}(e4φ * (val(OGT + sym_index(a, b), c + 1) +
-                                           4 * val(IPHI, c + 1) * gt(a, b))
+        ∂γ = SArray{Tuple{3,3,3},R}(ψ * (val(OGT + sym_index(a, b), c + 1) +
+                                         dlnψ[c] * gt(a, b))
                                     for a in 1:3, b in 1:3, c in 1:3)
         out[i] = ADMVars(γ, ∂γ, K)
     end
@@ -166,7 +180,7 @@ function find_bssn_horizon(p::BSSNProblem{T,G,q}, u, t; N::Integer=16, r_seed=no
     prepare!(p, u, T(t))
     c64 = SVector{3,Float64}(tofloat64.(case.center))
     x0 = origin === nothing ? c64 : SVector{3,Float64}(Float64.(Tuple(origin)))
-    provider = BSSNADMProvider(p.U, q)
+    provider = BSSNADMProvider(p.U, q, case.formulation)
     result = if hlm !== nothing
         find_horizon(provider, x0, Vector{ComplexF64}(hlm), Float64(atol), Int(maxiters);
                      verbosity=Int(verbosity))

@@ -64,15 +64,17 @@ case_mask(case::BSSNCase{T}) where {T} =
     ExcludedSphere{T}(case.center, case.excision_radius)
 
 """
-    bssn_constraint_kernel!(diag, work, origins, spacings, mask, ::Val{G}, ::Val{q})
+    bssn_constraint_kernel!(diag, work, origins, spacings, formulation, mask, ::Val{G},
+                            ::Val{q}, ::Val{N})
 
-The constraints of [`bssn_constraints_point`](@ref) at every owned point into
-`diag` (`DIAG_HAM`, `DIAG_MOM`, `DIAG_GAM`, `DIAG_TRAT`, `DIAG_DETGT`), with
-`DIAG_MASK` set to `1` where the mask counts the point; zeros elsewhere.
+The formulation's constraints ([`state_constraints_point`](@ref)) at every owned
+point into `diag` (`DIAG_HAM`, `DIAG_MOM`, `DIAG_GAM`, `DIAG_TRAT`, `DIAG_DETGT`,
+and Z4c's `Θ` into `DIAG_THETA`), with `DIAG_MASK` set to `1` where the mask
+counts the point; zeros elsewhere.
 """
 @kernel function bssn_constraint_kernel!(diag, @Const(work), @Const(origins),
-                                         @Const(spacings), mask, ::Val{G},
-                                         ::Val{q}) where {G,q}
+                                         @Const(spacings), form, mask, ::Val{G},
+                                         ::Val{q}, ::Val{N}) where {G,q,N}
     I = @index(Global, NTuple)
     b = I[4]
     T = eltype(diag)
@@ -80,8 +82,8 @@ The constraints of [`bssn_constraints_point`](@ref) at every owned point into
     if is_counted(mask, point_position(origins, spacings, b, I))
         st, sv, _ = work_strides(work)
         var = work_offset(work, I, Val(G))
-        u, d1, d2 = load_point(T, work, var, st, sv, inv(spacings[b]), Val(q))
-        c = bssn_constraints_point(T, u, d1, d2)
+        u, d1, d2 = load_point(T, work, var, st, sv, inv(spacings[b]), Val(q), Val(N))
+        c = state_constraints_point(form, T, u, d1, d2)
         diag[i1, i2, i3, DIAG_HAM, b] = c.H
         diag[i1, i2, i3, DIAG_MOM, b] = c.M[1]
         diag[i1, i2, i3, DIAG_MOM + 1, b] = c.M[2]
@@ -91,32 +93,36 @@ The constraints of [`bssn_constraints_point`](@ref) at every owned point into
         diag[i1, i2, i3, DIAG_GAM + 2, b] = c.cXt[3]
         diag[i1, i2, i3, DIAG_TRAT, b] = c.trAt
         diag[i1, i2, i3, DIAG_DETGT, b] = c.detgt
+        diag[i1, i2, i3, DIAG_THETA, b] = c.Θ
         diag[i1, i2, i3, DIAG_MASK, b] = one(T)
     else
         for v in DIAG_HAM:DIAG_MASK
             diag[i1, i2, i3, v, b] = zero(T)
         end
+        diag[i1, i2, i3, DIAG_THETA, b] = zero(T)
     end
 end
 
 """
-    bssn_error_kernel!(diag, work, origins, spacings, bg, gauge, t, mask, ::Val{G})
+    bssn_error_kernel!(diag, work, origins, spacings, formulation, bg, gauge, t, mask,
+                       ::Val{G}, ::Val{N})
 
 The error against the background's exact state at time `t`, at every owned
-point the mask counts: `DIAG_ERR` the Euclidean magnitude over the 25
+point the mask counts: `DIAG_ERR` the Euclidean magnitude over the `N`
 variables, `DIAG_ERR_ALPHA` that of the lapse alone. Zero elsewhere.
 """
 @kernel function bssn_error_kernel!(diag, @Const(work), @Const(origins), @Const(spacings),
-                                    bg, gauge, t, mask, ::Val{G}) where {G}
+                                    form, bg, gauge, t, mask, ::Val{G},
+                                    ::Val{N}) where {G,N}
     I = @index(Global, NTuple)
     b = I[4]
     T = eltype(diag)
     i1, i2, i3 = I[1], I[2], I[3]
     x = point_position(origins, spacings, b, I)
     if is_counted(mask, x)
-        ue = bssn_state(bg, gauge, t, x)
+        ue = exact_state(form, bg, gauge, t, x)
         s = zero(T)
-        for v in 1:NV
+        for v in 1:N
             δ = work[i1 + G[1], i2 + G[2], i3 + G[3], v, b] - ue[v]
             s += δ * δ
         end
@@ -139,7 +145,7 @@ fill the ghosts with this `t`'s hook, launch [`bssn_constraint_kernel!`](@ref).
 function bssn_constraints!(p::BSSNProblem{T}, u, t; mask=case_mask(p.case)) where {T}
     prepare!(p, u, T(t))
     map_blocks!(bssn_constraint_kernel!, p.U, p.diag.work, p.U.work, p.origins,
-                p.spacings, mask, p.valG, p.valq)
+                p.spacings, p.case.formulation, mask, p.valG, p.valq, p.valN)
     return p
 end
 
@@ -153,7 +159,8 @@ needed). [`error_norms`](@ref) turns it into numbers.
 function bssn_error!(p::BSSNProblem{T}, u, t; mask=case_mask(p.case)) where {T}
     scatter!(p.U, u)
     map_blocks!(bssn_error_kernel!, p.U, p.diag.work, p.U.work, p.origins, p.spacings,
-                p.case.background, p.case.gauge, T(t), mask, p.valG)
+                p.case.formulation, p.case.background, p.case.gauge, T(t), mask, p.valG,
+                p.valN)
     return p
 end
 
@@ -205,8 +212,9 @@ end
 """
     constraint_norms(p::BSSNProblem; weighting = :volume, at_level = nothing)
 
-The norms of the constraints currently in `p.diag`: `ham_l2`, `ham_linf`, and
-per component `mom_l2`, `mom_linf`, `gam_l2`, `gam_linf`.
+The norms of the constraints currently in `p.diag`: `ham_l2`, `ham_linf`,
+`theta_l2`, `theta_linf` (Z4c's `Θ`; zero for BSSN), and per component
+`mom_l2`, `mom_linf`, `gam_l2`, `gam_linf`.
 """
 function constraint_norms(p::BSSNProblem{T}; weighting::Symbol=:volume,
                           at_level=nothing) where {T}
@@ -215,7 +223,8 @@ function constraint_norms(p::BSSNProblem{T}; weighting::Symbol=:volume,
     ham = nrm(DIAG_HAM)
     mom = ntuple(i -> nrm(DIAG_MOM + i - 1), Val(3))
     gam = ntuple(i -> nrm(DIAG_GAM + i - 1), Val(3))
-    return (ham_l2=ham.l2, ham_linf=ham.linf,
+    θ = nrm(DIAG_THETA)
+    return (ham_l2=ham.l2, ham_linf=ham.linf, theta_l2=θ.l2, theta_linf=θ.linf,
             mom_l2=SVector{3,T}(ntuple(i -> mom[i].l2, Val(3))),
             mom_linf=SVector{3,T}(ntuple(i -> mom[i].linf, Val(3))),
             gam_l2=SVector{3,T}(ntuple(i -> gam[i].l2, Val(3))),

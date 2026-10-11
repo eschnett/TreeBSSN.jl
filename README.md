@@ -9,7 +9,9 @@ blocks. It exists to compare, quantitatively, with
 different way of living with the singularity.
 
 - **The equations** are McLachlan's `ML_BSSN` (φ method), read off
-  `McLachlan_BSSN.m`.
+  `McLachlan_BSSN.m`, or Z4c (Hilditch et al. 2013, as SpacetimeX's `Z4c`
+  thorn writes it), whose `Θ` damps the constraints. A case chooses with
+  `formulation = BSSN()` or `Z4c()`.
 - **The gauge** is the variant in which a Kerr-Schild hole is stationary:
   - 1+log slicing with its time derivative `A` evolved;
   - the Γ-driver shift with `B^i`;
