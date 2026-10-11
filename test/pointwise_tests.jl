@@ -16,7 +16,7 @@ using Random: Xoshiro
 using SIMD: Vec
 using SpacetimeMetrics: KerrSchild, Minkowski, boost, rotate, metric
 using StaticArrays: SMatrix, SVector, setindex
-using TreeBSSN: OB, OBETA, OGT, OAT, IA, IALPHA, IPHI, ITRK, sym_det
+using TreeBSSN: OB, OBETA, OGT, OAT, OXT, IA, IALPHA, IPHI, ITRK, sym_det
 
 const GAUGE = BSSNGauge()
 const PAIRS = ((1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3))
@@ -268,5 +268,30 @@ end
     for l in 1:W
         ref = z4c_rhs_point(Float64, data[l]..., GAUGE, Z4C)
         @test SVector{26}(rhs[v][l] for v in 1:26) ≈ ref rtol = 1e-13 atol = 1e-13
+    end
+end
+
+@testset "Without advection the gauge is ks-mclachlan.par's, and Kerr-Schild drifts" begin
+    # advect_lapse = advect_shift = fix = false is McLachlan's ML_BSSN as
+    # ks-mclachlan.par runs it: ∂ₜα = −fαⁿA, ∂ₜA = dotK − α_driver A,
+    # ∂ₜβ = C B, ∂ₜB = dotΓ̃ − η B. On Kerr-Schild A = B = 0 initially (it is
+    # static), so α and β start at rest, but A and B do not (∂ₜA = −β·∂K).
+    g0 = BSSNGauge(; advect_lapse=false, advect_shift=false, fix=false)
+    bg = KerrSchild(1.0, 0.6)
+    x = SVector(3.0, 1.0, 2.0)
+    for (form, ex) in ((BSSN(), exact_derivatives), (Z4C, exact_derivatives_z4c))
+        F(y) = exact_state(form, bg, g0, 0.0, y)
+        u = F(x)
+        @test u[IA] == 0 && all(iszero, u[(OB + 1):(OB + 3)])
+        _, d1, d2, adv = ex(bg, 0.0, x)
+        rhs = state_rhs_point(form, Float64, u, d1, d2, adv, g0)
+        ref = state_rhs_point(form, Float64, u, d1, d2, adv, GAUGE)
+        # the field equations do not see the gauge's switches
+        @test rhs[1:17] ≈ ref[1:17] atol = 1e-14
+        @test abs(rhs[IALPHA]) < 1e-14 && maximum(abs, rhs[(OBETA + 1):(OBETA + 3)]) < 1e-14
+        @test rhs[IA] ≈ -adv[TreeBSSN.ITRK] rtol = 1e-12
+        @test abs(rhs[IA]) > 1e-4
+        @test SVector(rhs[OB + 1], rhs[OB + 2], rhs[OB + 3]) ≈
+              -SVector(adv[OXT + 1], adv[OXT + 2], adv[OXT + 3]) rtol = 1e-12
     end
 end

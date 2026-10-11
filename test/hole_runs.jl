@@ -11,6 +11,8 @@
 #   t_end=128 chunk=1 cfl=2/5 q=4   the run
 #   eko=1/5                         the Kreiss–Oliger amplitude
 #   alpha_driver=1 eta=1 f=2 C=3/4  the gauge
+#   advect_lapse=1 advect_shift=1   McLachlan's advectLapse, advectShift and
+#   fix_advection=1                 fixAdvectionTerms (0 0 0: ks-mclachlan.par's)
 #   formulation=bssn|z4c            BSSN, or Z4c (Hilditch et al. 2013) with the
 #   kappa1=1/50 kappa2=0            damping parameters κ₁, κ₂
 #   alpha_min=1e-3 phi_max=Inf ...  the caps: alpha_min alpha_max phi_max K_max
@@ -63,7 +65,10 @@ cfl = rat(opt("cfl", "2/5"))
 q = parse(Int, opt("q", "4"))
 eko = rat(opt("eko", "1/5"))
 gauge = BSSNGauge{T}(; f=rat(opt("f", "2")), α_driver=rat(opt("alpha_driver", "1")),
-                     C=rat(opt("C", "3/4")), η=rat(opt("eta", "1")))
+                     C=rat(opt("C", "3/4")), η=rat(opt("eta", "1")),
+                     advect_lapse=opt("advect_lapse", "1") == "1",
+                     advect_shift=opt("advect_shift", "1") == "1",
+                     fix=opt("fix_advection", "1") == "1")
 capkeys = ("alpha_min" => :α_min, "alpha_max" => :α_max, "phi_max" => :φ_max,
            "K_max" => :K_max, "At_max" => :At_max, "Xt_max" => :Xt_max,
            "A_max" => :A_max, "beta_max" => :β_max, "B_max" => :B_max,

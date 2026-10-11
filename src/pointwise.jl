@@ -228,7 +228,8 @@ end
 # --- the gauge --------------------------------------------------------------------
 
 """
-    BSSNGauge{T}(; f = 2, n = 1, α_driver = 1, C = 3//4, η = 1)
+    BSSNGauge{T}(; f = 2, n = 1, α_driver = 1, C = 3//4, η = 1,
+                 advect_lapse = true, advect_shift = true, fix = true)
 
 The coefficients of the one gauge this package evolves: 1+log slicing and
 the Γ-driver shift, each with its time derivative evolved (`A` and `B^i`),
@@ -244,6 +245,13 @@ equations too:
 so that `A = (β·∂α − ∂ₜα)/(f αⁿ)` and `B^i = (∂ₜβ^i − β·∂β^i)/C`. The defaults
 are `ks-mclachlan.par`'s: `harmonicF = 2`, `harmonicN = 1`, `AlphaDriver = 1`,
 `ShiftGammaCoeff = 3/4`, `BetaDriver = 1`.
+
+`advect_lapse`, `advect_shift` and `fix` are McLachlan's `advectLapse`,
+`advectShift` and `fixAdvectionTerms` ([`gauge_rhs`](@ref)). The defaults, all
+on, are the gauge above. All off is `ks-mclachlan.par`'s own (added 2026-10-10
+to locate the growing mode): `∂ₜα = −fαⁿA`, `∂ₜA = dotK − α_driver A`,
+`∂ₜβ^i = C B^i`, `∂ₜB^i = dotΓ̃^i − η B^i`, under which Kerr-Schild is not
+stationary.
 """
 struct BSSNGauge{T}
     f::T
@@ -251,20 +259,55 @@ struct BSSNGauge{T}
     α_driver::T
     C::T
     η::T
+    advect_lapse::T              # McLachlan's advectLapse, 0 or 1
+    advect_shift::T              # advectShift, 0 or 1
+    fix::T                       # fixAdvectionTerms, 0 or 1
 end
 
-function BSSNGauge{T}(; f=2, n::Integer=1, α_driver=1, C=3 // 4, η=1) where {T}
+function BSSNGauge{T}(; f=2, n::Integer=1, α_driver=1, C=3 // 4, η=1,
+                      advect_lapse=true, advect_shift=true, fix=true) where {T}
     T(f) > 0 || throw(ArgumentError("the lapse coefficient f must be positive, got $f"))
     n ≥ 0 || throw(ArgumentError("the lapse power n must be non-negative, got $n"))
     T(C) > 0 || throw(ArgumentError("the shift coefficient C must be positive, got $C"))
-    return BSSNGauge{T}(T(f), Int(n), T(α_driver), T(C), T(η))
+    b(x) = x ? one(T) : zero(T)
+    return BSSNGauge{T}(T(f), Int(n), T(α_driver), T(C), T(η), b(Bool(advect_lapse)),
+                        b(Bool(advect_shift)), b(Bool(fix)))
 end
 
 BSSNGauge(; kwargs...) = BSSNGauge{Float64}(; kwargs...)
 
 # The gauge in another number type, for the lanes (a `Vec` coefficient).
 @inline _gauge_in(::Type{V}, g::BSSNGauge) where {V} =
-    BSSNGauge{V}(V(g.f), g.n, V(g.α_driver), V(g.C), V(g.η))
+    BSSNGauge{V}(V(g.f), g.n, V(g.α_driver), V(g.C), V(g.η), V(g.advect_lapse),
+                 V(g.advect_shift), V(g.fix))
+
+"""
+    gauge_rhs(gauge, u, adv, dotK, dotXt) -> (rhs_α, rhs_A, rhs_β, rhs_B)
+
+The gauge's right-hand side, McLachlan's `ML_BSSN` with the switches of
+[`BSSNGauge`](@ref) (`aL = advect_lapse`, `aS = advect_shift`, `x = fix`, each
+0 or 1): `dotK` and `dotXt` are `∂ₜK` (Z4c: `∂ₜK̂`) and `∂ₜΓ̃^i` without
+advection, and `adv` the advection of every variable.
+
+    ∂ₜα   = −f αⁿ A + aL Adv[α]
+    ∂ₜA   = dotK + x Adv[K] − α_driver (A − x aL Adv[α]/(f αⁿ)) + (1 − x) aL Adv[A]
+    ∂ₜβ^i = C B^i + aS Adv[β^i]
+    ∂ₜB^i = dotΓ̃^i + x Adv[Γ̃^i] − η (B^i + x aS Adv[β^i]/C) + (1 − x) aS Adv[B^i]
+"""
+@inline function gauge_rhs(gauge::BSSNGauge, u, adv, dotK, dotXt)
+    aL, aS, x = gauge.advect_lapse, gauge.advect_shift, gauge.fix
+    α = u[IALPHA]
+    A = u[IA]
+    fαn = gauge.f * _ipow(α, gauge.n)
+    rhs_α = -fαn * A + aL * adv[IALPHA]
+    rhs_A = dotK + x * adv[ITRK] - gauge.α_driver * (A - x * aL * adv[IALPHA] / fαn) +
+            (1 - x) * aL * adv[IA]
+    rhs_β = @t3 a gauge.C * u[OB + a] + aS * adv[OBETA + a]
+    rhs_B = @t3 a (dotXt[a] + x * adv[OXT + a] -
+                   gauge.η * (u[OB + a] + x * aS * adv[OBETA + a] / gauge.C) +
+                   (1 - x) * aS * adv[OB + a])
+    return rhs_α, rhs_A, rhs_β, rhs_B
+end
 
 # --- geometry -----------------------------------------------------------------------
 
@@ -425,11 +468,7 @@ and `∂∂` of `φ, γ̃, α, β`.
                       twothirds * At[sym_index(a, b)] * divβ + adv[OAT + sym_index(a, b)])
 
     # the gauge
-    fαn = gauge.f * _ipow(α, gauge.n)
-    rhs_α = -fαn * A + adv[IALPHA]
-    rhs_A = dottrK + adv[ITRK] - gauge.α_driver * (A - adv[IALPHA] / fαn)
-    rhs_β = @t3 a gauge.C * B[a] + adv[OBETA + a]
-    rhs_B = @t3 a dotXt[a] + adv[OXT + a] - gauge.η * (B[a] + adv[OBETA + a] / gauge.C)
+    rhs_α, rhs_A, rhs_β, rhs_B = gauge_rhs(gauge, u, adv, dottrK, dotXt)
 
     return SVector{NV,T}(rhs_φ, rhs_gt..., rhs_K, rhs_At..., rhs_Xt..., rhs_α, rhs_A,
                          rhs_β..., rhs_B...)
@@ -582,11 +621,7 @@ adds it. The gauge is [`BSSNGauge`](@ref)'s, with `A` following `K̂`:
     rhs_Θ = half * α * (trR - AtAt + twothirds * K * K) - α * κ1 * (2 + κ2) * Θ +
             adv[ITHETA]
 
-    fαn = gauge.f * _ipow(α, gauge.n)
-    rhs_α = -fαn * A + adv[IALPHA]
-    rhs_A = dotKh + adv[ITRK] - gauge.α_driver * (A - adv[IALPHA] / fαn)
-    rhs_β = @t3 a gauge.C * B[a] + adv[OBETA + a]
-    rhs_B = @t3 a dotXt[a] + adv[OXT + a] - gauge.η * (B[a] + adv[OBETA + a] / gauge.C)
+    rhs_α, rhs_A, rhs_β, rhs_B = gauge_rhs(gauge, u, adv, dotKh, dotXt)
 
     return SVector{NV + 1,T}(rhs_χ, rhs_gt..., rhs_Kh, rhs_At..., rhs_Xt..., rhs_α, rhs_A,
                              rhs_β..., rhs_B..., rhs_Θ)
@@ -709,8 +744,9 @@ The lapse and shift are those of the 4-metric, from its inverse:
                           for j in 1:3, k in 1:3, l in 1:3) for i in 1:3)
 
     fαn = gauge.f * _ipow(α, gauge.n)
-    A = (sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
-    B = SVector{3,T}((dβ[i, 1] - sum(β[k] * dβ[i, k + 1] for k in 1:3)) / gauge.C
+    A = (gauge.advect_lapse * sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
+    B = SVector{3,T}((dβ[i, 1] - gauge.advect_shift * sum(β[k] * dβ[i, k + 1] for k in 1:3)) /
+                     gauge.C
                      for i in 1:3)
 
     p6(M) = (M[1, 1], M[1, 2], M[1, 3], M[2, 2], M[2, 3], M[3, 3])
