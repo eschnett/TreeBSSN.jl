@@ -219,10 +219,40 @@ default gauge at `α_driver = 0`, its continuum twin:
   as at `t = 12`, as the derivation predicts.
 - **Inside they differ.** That is where the hidden source drifts.
 - **The explicit form's overall `H` is flat from `t = 2`,** at L2 5.6e-2 and
-  L∞ 92: a fixed spot. The likely cause, unverified: the source keeps the
-  smoothed data's kink on the ring `x² + y² = a², z = 0`, at distance
-  `a = 0.8` from the center, which is exactly the mask's edge `r₊/2 = 0.8`. There the evolved `A` loses the kink to dissipation;
-  the frozen source cannot.
+  L∞ 92. It is the ring `x² + y² = a², z = 0`, at distance `a = 0.8` from the
+  center, exactly the mask's edge `r₊/2 = 0.8`. At `t = 3`, L∞ of `H`
+  (`ring_check.jl`, a scratch script, not kept):
+
+  | `t = 3` | frozen | `A`, `B` evolved | frozen, source dissipated |
+  |---|---|---|---|
+  | within `4h` of the ring (349 points) | 81 | 9.6 | 9.6 |
+  | the rest of `r < ε` | 0.83 | 1.99 | 1.99 |
+  | vacuum, `r ≥ ε` | 0.22 | 0.60 | 0.60 |
+
+  Both start at 291 on the ring at `t = 0`, from the data's kink. Every one
+  of the eight largest `|H|` is at `z = 0`, within a quarter cell of the ring.
+- **The sources are discontinuous on the ring,** not just kinked. `K`, `A₀`
+  and `B₀` contain first derivatives of data that are only Lipschitz there.
+  At `ϖ − a = ∓10⁻⁶`, `z = 0`, on the diagonal:
+  - `α` is continuous at 0.3468;
+  - `K` jumps from 12.06 to 12.78;
+  - `a` jumps from −12.06 to −12.41;
+  - each component of `b` jumps by about 4.6.
+
+  A frozen source keeps forcing `∂ₜα` and `∂ₜβ` with that jump.
+- **Dissipating the source is the whole discrete difference.** With
+  Kreiss–Oliger allowed on the source slots, the explicit form gives the
+  `A`, `B` gauge's numbers to every printed digit. The operator is linear,
+  so `∂ₜ(A − K) = Q(A) − Q(K) = Q(A − K)`: at `α_driver = 0` the `A`, `B`
+  gauge is the explicit form with a source dissipated as `∂ₜa = Q(a)`, up to
+  the limiter.
+- **Outside the ring the frozen source is better,** by 2–3× in the smoothed
+  shell and in the vacuum at `t = 3`.
+
+  So the explicit form needs a source smooth in its own right, by one of:
+  - smoothing it once at `t = 0`;
+  - tapering it to zero inside the horizon;
+  - data without the kink.
 
 ## Z4c
 
