@@ -624,6 +624,46 @@ The next tests that would separate them:
 - a larger smoothing radius;
 - a run whose exterior box excludes the hole altogether.
 
+### The gauge is the cause (added 2026-10-11)
+
+Six more runs (jobs 572771–572776) use the comparison hole and mesh again, in
+the layout of the table above:
+
+| run | `M`, t = 32 | ×, 64 → 96 | end | horizon at end |
+|---|---|---|---|---|
+| BSSN, `ε = 1.4` | 4.7e-6 | 25 | 128 | −6.8e-3, +9.2e-3 |
+| Z4c, `ε = 1.4` | 4.1e-6 | 18 | 128 | −4.0e-4, +5.6e-4 |
+| **BSSN, un-advected gauge** | 7.6e-5 | **1.0** | 128 | −7.9e-3, +1.9e-2 |
+| **Z4c, un-advected gauge** | 8.9e-5 | **0.6** | 128 | −7.9e-4, +8.4e-4 |
+| Z4c, `κ₁ = 0.1` | 1.1e-6 | 3.0 | NaN at 109 | −2.0e-5, +2.4e-5 (t = 108) |
+| Z4c, `κ₁ = 0.5` | 2.1e-7 | 1.3 | NaN at 109 | +1.2e-6, +7.2e-6 (t = 108) |
+
+- **The growing mode is the fully advected gauge's.** With McLachlan's
+  un-advected gauge (`advect_lapse = advect_shift = fix = 0`,
+  `ks-mclachlan.par`'s own) it is gone in both formulations:
+  - `M` in [2.25, 3) stays at about 1e-5 from `t = 64` to `128`;
+  - `H` stays at about 1e-6 everywhere;
+  - the lapse leaves its floor (`α_min` rises from `10⁻³` to 0.04–0.05):
+    a trumpet forms.
+
+  The price is the usual Γ-driver one. The horizon shrinks in coordinates
+  from `r ≈ 1.6–1.8` to `0.2–0.4`, under 10 cells across at `h = 1/32`, and
+  its mass and spin degrade with it: Z4c's to 8e-4 by `t = 128`, BSSN's `J` to
+  2 %. It needs a finer innermost level, not a different scheme.
+- **Strong damping suppresses the mode too.**
+  - With the advected gauge, Z4c at `κ₁ = 0.1` grows ×3 instead of ×20.
+  - At `κ₁ = 0.5` it grows ×1.3, with the lowest constraints of any run
+    (`M` 2e-7) and the horizon Kerr's to 1e-6 and 7e-6 at `t = 108`.
+- **The smoothing radius is irrelevant**: `ε = 1.4` grows as `ε = 1` does.
+- **A separate failure.** Every Z4c run with the advected gauge, `ε = 1`
+  and `α_driver = 1` stops at the same moment, `108 < t ≤ 109`, whatever
+  `κ₁` is and however small its constraints are: `max|K̂|` rises toward 28
+  with the lapse at its floor. The Z4c runs that did not stop are
+  `α_driver = 0`, `ε = 1.4` and the un-advected gauge. This is the `A`
+  equation's `Adv[α]/(fα)` at the lapse floor again — the term behind the
+  first BSSN blow-up (`CODE.md`, "The lapse's floor") — and not the
+  constraints.
+
 ## Differences from McLachlan
 
 - **The gauge.** Fully advected with `fixAdvectionTerms` (see above), and
