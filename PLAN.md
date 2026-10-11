@@ -24,8 +24,15 @@ Made with Erik, 2026-10-09:
 
 - **One gauge.** McLachlan's `evolveA = evolveB = 1`,
   `advectLapse = advectShift = 1`, `fixAdvectionTerms = 1`: the variant under
-  which Kerr-Schild is stationary in the continuum. No other branch is
-  implemented; only the coefficients `f, n, α_driver, C, η` are parameters.
+  which Kerr-Schild is stationary in the continuum. Only the coefficients
+  `f, n, α_driver, C, η` were parameters.
+  - Since then, to locate the growing mode: the advection switches (2026-10-10),
+    and `evolve_A = evolve_B = false` (2026-10-11), Hilditch et al.'s gauge
+    with an explicit, frozen Kerr-Schild source (`CODE.md`, "The gauge,
+    derived").
+  - Next measurement: the comparison run with `evolve_A=0 evolve_B=0`, in
+    both formulations. In the continuum it is the `α_driver = 0` run; only
+    the discrete drift of the hidden source differs.
 - **The smoothed hole lives here.** It is the `Exact` thorn's
   `Kerr/Kerr-Schild`, `parabolic = yes`, `power = 8`.
 - **Dirichlet outer boundaries** from the analytic background. Radiative

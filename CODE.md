@@ -4,6 +4,7 @@
 
 - [What this is](#what-this-is)
 - [The equations](#the-equations)
+- [The gauge, derived](#the-gauge-derived)
 - [Z4c](#z4c)
 - [The smoothed hole](#the-smoothed-hole)
 - [Discretization](#discretization)
@@ -94,6 +95,134 @@ Stationarity holds in the continuum and outside the smoothed region only.
 
 `H` is the ADM Hamiltonian constraint `R + K² − K_ijK^ij`, the same functional
 TreeGH's ADM monitor computes.
+
+## The gauge, derived
+
+Derived from scratch on 2026-10-11, because the literature on `A` and `B` is
+thin and each code has its own variant. With `∂₀ = ∂ₜ − β^k∂_k`, the
+gauge of Hilditch et al. (arXiv:1212.2901, eqs. 11–12) is
+
+    ∂₀α   = −f αⁿ K            (f αⁿ = μ_L α²; Z4c: K → K̂)
+    ∂₀β^i = C Γ̃^i − η β^i      (C = μ_S)
+
+It is the standard moving-puncture gauge, and it drives `K → 0` and
+`Γ̃ → (η/C)β`, which is why it suits punctures and does not keep Kerr-Schild
+stationary.
+
+**The paper's gauge as two algebraic conditions.** `A` and `B` are defined
+as the lapse's and the shift's normalized time derivatives:
+
+    ∂ₜα   = −f αⁿ A + β·∂α     ⇔  A   ≡ −∂₀α / (f αⁿ)
+    ∂ₜβ^i =  C B^i  + β·∂β^i   ⇔  B^i ≡  ∂₀β^i / C
+
+These are definitions, not gauge conditions. The paper's gauge is then
+
+    𝒞_A   ≡ A − K                  = 0
+    𝒞_B^i ≡ B^i − Γ̃^i + (η/C) β^i  = 0
+
+**Differentiate in time.** Instead of imposing `𝒞 = 0`, `A` and `B` are
+evolved so that `𝒞` is constant. Four choices come up:
+
+- **(a) Which derivative.** It must be `∂ₜ`: Kerr-Schild has `∂ₜK = 0` but
+  `∂₀K = −β·∂K ≠ 0`. `∂₀𝒞_A = 0` is McLachlan's `fixAdvectionTerms = 0`, under
+  which Kerr-Schild drifts from the first step.
+- **(b) Which form of the lapse condition.** The paper's equation is
+  `f αⁿ 𝒞_A = 0`, not `𝒞_A = 0`, and the two differentiate differently:
+
+      (b1)  ∂ₜ𝒞_A = 0         ⇒  ∂ₜA = ∂ₜK
+      (b2)  ∂ₜ(f αⁿ 𝒞_A) = 0  ⇒  ∂ₜA = ∂ₜK + n (K − A) ∂ₜα / α
+
+  (b2) is the paper's equation differentiated literally. Both keep
+  Kerr-Schild stationary. The shift has no such choice while `C` is a
+  constant; it would if `μ_S` carried a power of `α`.
+- **(c) Damping.** A term `−κ𝒞` relaxes the system back to the paper's
+  gauge, so Kerr-Schild is no longer stationary. A friction term
+  proportional to `∂ₜα` or `∂ₜβ` vanishes on every stationary solution:
+
+      ∂ₜA   = (b1 or b2) + λ ∂ₜα / (f αⁿ)
+      ∂ₜB^i = ∂ₜΓ̃^i − (η/C) ∂ₜβ^i
+
+  The shift's friction comes free: it is the paper's own `−ηβ`,
+  differentiated. The paper's lapse has no damping term, so `λ` is an
+  addition (McLachlan's `α_driver`).
+- **(d) The initial data** are the definitions' values,
+  `A₀ = −∂₀α/(f αⁿ)` and `B₀ = ∂₀β/C`; for Kerr-Schild `β·∂α/(f αⁿ)` and
+  `−β·∂β/C` (`bssn_from_metric`).
+
+**What `gauge_rhs` implements.** With `∂ₜK = dotK + β·∂K`,
+`∂ₜΓ̃ = dotΓ̃ + β·∂Γ̃`, and the definitions turning `A − β·∂α/(f αⁿ)` into
+`−∂ₜα/(f αⁿ)`, the default gauge (`evolve_A = evolve_B = true`, all
+advection switches on) is exactly
+
+    ∂ₜA   = ∂ₜK   + α_driver ∂ₜα / (f αⁿ)      (b1), λ = α_driver
+    ∂ₜB^i = ∂ₜΓ̃^i − (η/C) ∂ₜβ^i
+
+It is a correct member of the family: (b1), not the literal (b2), with a
+lapse friction the paper does not have.
+
+**Differentiating is a hidden source term.** The differentiated system
+conserves `𝒞`, so integrating once gives back the paper's gauge plus `𝒞`'s
+initial value:
+
+    (b1):  ∂₀α   = −f αⁿ (K + 𝒞_A(0, x))   [ − λ α ln(α/α₀) for n = 1 ]
+    (b2):  ∂₀α   = −f αⁿ K + (f αⁿ 𝒞_A)(0, x)
+           ∂₀β^i = C Γ̃^i − η β^i + C 𝒞_B^i(0, x)
+
+For Kerr-Schild `𝒞(0) ≠ 0`, for example `𝒞_A(0) = β·∂α/(f αⁿ) − K`. So
+"driving `K̇ → 0`" is, in the continuum, the paper's gauge with a Kerr-Schild
+source term, stored in the initial `A` and `B` rather than written down.
+(b1)'s lapse source scales with `αⁿ` and vanishes where the lapse collapses;
+(b2)'s does not.
+
+On the grid `𝒞` is not exactly conserved:
+- `A` and `K` are dissipated separately; the `A` equation reads `K`'s
+  right-hand side without `K`'s Kreiss–Oliger term;
+- the limiter clamps `α`, `K`, `A`, `Γ̃` and `B` independently.
+
+So the effective source drifts, most where the lapse floor acts. Reading
+`K`'s full right-hand side would remove the first cause, not the second.
+
+**The explicit form** (`evolve_A = evolve_B = false`, added 2026-10-11) is
+the paper's gauge with the source written down. The `A` and `B` slots then
+hold the frozen sources `a ≡ 𝒞_A(0, x)` and `b^i ≡ 𝒞_B^i(0, x)`, evaluated
+analytically from the background (`bssn_from_metric`, and so also in the
+Dirichlet ghosts):
+
+    ∂ₜα   = −f αⁿ (K + a) + β·∂α                ∂ₜa   = 0
+    ∂ₜβ^i = C (Γ̃^i + b^i) − η β^i + β·∂β^i      ∂ₜb^i = 0
+
+The frozen slots take no dissipation, and the limiter leaves them alone
+unless `A_max` or `B_max` is finite, so they stay exactly as they started.
+- In the continuum this is the default gauge with `α_driver = 0`: form (b1).
+- The sources are frozen at `t = 0`, which is right for a stationary
+  background only.
+- `α_driver` and `fix` act on the `A` and `B` equations and are ignored
+  where those are not evolved; `advect_lapse` and `advect_shift` still
+  apply, to the gauge and to the sources alike.
+
+**Measured** (2026-10-11, BSSN): a small hole, `a = 0.8`, on `[0, 16]³`, with
+cubes of radii 8/4/2 and `h = 1/16`, to `t = 12`. Explicit form against the
+default gauge at `α_driver = 0`, its continuum twin:
+
+| `t = 12` | explicit | `A`, `B` evolved |
+|---|---|---|
+| `H` in [2.25, 3) | 2.89e-4 | 2.88e-4 |
+| `M` in [2.25, 3) | 3.20e-4 | 3.18e-4 |
+| `H` in [3, 5) | 1.50e-4 | 1.49e-4 |
+| `M` in [1.34, 1.79) | 1.03e-3 | 4.42e-3 |
+| `H` over `r > r₊/2`, L2 / L∞ | 5.6e-2 / 92 | 3.8e-3 / 3.3 |
+| `max\|K\|` | 13.6 | 9.7 |
+| caps per chunk | 822 | 3520 |
+| `M_irr` − Kerr, `J − Ma` | −1.21e-4, +1.20e-4 | −1.17e-4, +1.20e-4 |
+
+- **Outside the horizon the two agree to two or three digits,** at `t = 4`
+  as at `t = 12`, as the derivation predicts.
+- **Inside they differ.** That is where the hidden source drifts.
+- **The explicit form's overall `H` is flat from `t = 2`,** at L2 5.6e-2 and
+  L∞ 92: a fixed spot. The likely cause, unverified: the source keeps the
+  smoothed data's kink on the ring `x² + y² = a², z = 0`, at distance
+  `a = 0.8` from the center, which is exactly the mask's edge `r₊/2 = 0.8`. There the evolved `A` loses the kink to dissipation;
+  the frozen source cannot.
 
 ## Z4c
 

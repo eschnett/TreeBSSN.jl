@@ -148,13 +148,15 @@ end
 end
 
 # Store the `N` components of `rhs` at `du[o + (v − 1) sd]`, each with its
-# Kreiss–Oliger term when `DISS`.
+# Kreiss–Oliger term when `DISS` — except where the gauge freezes `A` or `B^i`
+# as a source (`BSSNGauge`, `evolve_A`, `evolve_B`), which must not be smoothed.
 @generated function _store_rhs!(du, o::Int, sd::Int, rhs, work, var::Int, sv::Int, st,
-                                εh, wD, ::Val{N}, ::Val{DISS}) where {N,DISS}
-    body = [DISS ?
-            :(@inbounds du[o + $(v - 1) * sd] =
-                  rhs[$v] + _dissipation(work, var + $(v - 1) * sv, st, εh, wD)) :
-            :(@inbounds du[o + $(v - 1) * sd] = rhs[$v]) for v in 1:N]
+                                εh, wD, gauge, ::Val{N}, ::Val{DISS}) where {N,DISS}
+    sw(v) = v == IA ? :(gauge.evolve_A) : OB < v ≤ OB + 3 ? :(gauge.evolve_B) : nothing
+    dissipated(v) = :(rhs[$v] + _dissipation(work, var + $(v - 1) * sv, st, εh, wD))
+    value(v) = !DISS ? :(rhs[$v]) : sw(v) === nothing ? dissipated(v) :
+               :(_anynonzero($(sw(v))) ? $(dissipated(v)) : rhs[$v])
+    body = [:(@inbounds du[o + $(v - 1) * sd] = $(value(v))) for v in 1:N]
     return Expr(:block, Expr(:meta, :inline), body..., :(nothing))
 end
 
@@ -219,7 +221,7 @@ every variable. `T` is the number type, a `Vec` on SIMD lanes.
     adv = load_advection(T, work, var, st, sv, inv_h, β, Val(q), Val(N))
     rhs = state_rhs_point(form, T, u, d1, d2, adv, gauge)
     wD = dissipation_weights(T, dissipation_rank(Val(q)))
-    _store_rhs!(du, o, sd, rhs, work, var, sv, st, εh, wD, Val(N), Val(DISS))
+    _store_rhs!(du, o, sd, rhs, work, var, sv, st, εh, wD, gauge, Val(N), Val(DISS))
     return nothing
 end
 

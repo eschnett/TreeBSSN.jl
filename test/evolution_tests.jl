@@ -55,3 +55,29 @@ end
     r = TreeBSSN.clear_limiter_counts!(p)
     @test r.resets == 0 && r.capped == 0
 end
+
+@testset "A frozen gauge source takes no dissipation and stays as it started" begin
+    T = Float64
+    g0 = BSSNGauge{T}(; evolve_A=false, evolve_B=false)
+    frozen = [TreeBSSN.IA, (TreeBSSN.OB + 1):(TreeBSSN.OB + 3)...]
+    for form in (BSSN(), Z4c{T}())
+        rhs_of(gauge) = begin
+            case = hole_case(T; M=1, a=T(4) / T(5), halfwidth=4, octant=:rotating, chunk=1,
+                             gauge=gauge, formulation=form)
+            U, p, u = bssn_setup(T, case, bssn_forest(T, case; N=8, roots=1))
+            add_noise!(U, Xoshiro(3); amplitude=1e-3)
+            gather!(u, U)
+            du = similar(u)
+            bssn_rhs!(du, u, p, zero(T))
+            (p, u, statearray(du, U)[:, :, :, frozen, :])
+        end
+        # with the A and B equations these slots evolve; frozen, they get neither a
+        # right-hand side nor dissipation, noise and all
+        _, _, dAB = rhs_of(BSSNGauge{T}())
+        @test maximum(abs, dAB) > 1e-3
+        p, u, d0 = rhs_of(g0)
+        @test all(iszero, d0)
+        u1 = bssn_solve(p, u, (zero(T), T(1) / T(2)); dt=T(1) / T(8))
+        @test statearray(u1, p.U)[:, :, :, frozen, :] == statearray(u, p.U)[:, :, :, frozen, :]
+    end
+end
