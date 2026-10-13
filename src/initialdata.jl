@@ -118,6 +118,73 @@ coordinate radius, at the poles.
 """
 horizon_radius(M, a) = M + sqrt(M * M - a * a)
 
+# --- the puncture -------------------------------------------------------------------
+
+"""
+    PunctureData(M; precollapsed = true)
+    PunctureData{T}(M; precollapsed = true)
+
+A single non-spinning puncture of mass `M` at the origin (Brill–Lindquist):
+the Schwarzschild slice in isotropic coordinates,
+
+    γ_ij = ψ⁴ δ_ij,   ψ = 1 + M/(2r),   K_ij = 0,   β^i = 0,
+
+with the pre-collapsed lapse `α = ψ⁻²` (Brügmann et al., PRD 77, 024027
+(2008), which Hilditch et al. evolve), or `α = 1` with `precollapsed = false`.
+The horizon starts at `r = M/2`, and the moving-puncture gauge carries it out
+to about `r ≈ M` as the slice becomes a trumpet.
+
+These are initial data, not a solution in the evolved gauge: the case's
+Dirichlet ghosts and its error reference are these data at every `t`. The
+state is written directly, not through the 4-metric, which is singular at the
+puncture ([`exact_state`](@ref)):
+- Z4c's `χ = ψ⁻⁴ = (2r/(2r + M))⁴` and the lapse are finite at the origin,
+  where both vanish;
+- BSSN's `φ = ln ψ` is not, and is written as `−ln(max(χ, 10⁻¹⁰))/4`, the
+  floor of Z4c's `χ_min`;
+- the `A` and `B^i` slots are zero, under either reading. As `A` and `B` they
+  satisfy the gauge conditions `𝒞_A = A − K = 0` and `𝒞_B = 0`; as the frozen
+  sources of `evolve_A = evolve_B = false` they leave Hilditch et al.'s gauge
+  without a source (`BSSNGauge`, `CODE.md`, "The gauge, derived").
+"""
+struct PunctureData{T}
+    mass::T
+    precollapsed::Bool
+end
+
+function PunctureData{T}(mass; precollapsed::Bool=true) where {T}
+    T(mass) > 0 || throw(ArgumentError("the puncture's mass must be positive, got $mass"))
+    return PunctureData{T}(T(mass), precollapsed)
+end
+
+PunctureData(mass; kwargs...) = PunctureData{float(typeof(mass))}(mass; kwargs...)
+
+Base.nameof(pd::PunctureData) =
+    "puncture (M=$(pd.mass), $(pd.precollapsed ? "pre-collapsed" : "unit") lapse)"
+
+# The puncture's state, slot 1 by the formulation (`PunctureData`).
+@inline function _puncture_state(f::Formulation, bg::PunctureData, x)
+    D = typeof(x[1])
+    o, z = one(D), zero(D)
+    r = sqrt(x[1] * x[1] + x[2] * x[2] + x[3] * x[3])
+    iψ = 2 * r / (2 * r + bg.mass)              # ψ⁻¹, zero at the puncture
+    χ = (iψ * iψ) * (iψ * iψ)
+    α = bg.precollapsed ? iψ * iψ : o
+    rest = (o, z, z, o, z, o, z, z, z, z, z, z, z, z, z, z, α, z, z, z, z, z, z, z)
+    return f isa Z4c ? SVector{NV + 1,D}(χ, rest..., z) :
+           SVector{NV,D}(-log(max(χ, D(1) / D(10_000_000_000))) / 4, rest...)
+end
+
+"""
+    horizon_seed_radius(background, M, a) -> r
+
+The radius of the sphere the horizon finder starts from when it has no earlier
+surface: midway between the Kerr-Schild horizon's polar and equatorial radii,
+or `M/2` for a puncture ([`PunctureData`](@ref)).
+"""
+horizon_seed_radius(bg, M, a) = (horizon_radius(M, a) + sqrt(horizon_radius(M, a)^2 + a^2)) / 2
+horizon_seed_radius(::PunctureData, M, a) = M / 2
+
 # --- the analytic state -------------------------------------------------------------
 
 """
@@ -134,7 +201,9 @@ down, so that it is a kernel's body.
     exact_state(formulation, background, gauge, t, x) -> SVector
 
 [`bssn_state`](@ref) for either formulation: the BSSN or the Z4c state
-([`state_from_metric`](@ref)) of an analytic background at `(t, x)`.
+([`state_from_metric`](@ref)) of an analytic background at `(t, x)`. A
+[`PunctureData`](@ref) background writes its state directly, the same at every
+`t`.
 """
 @inline function exact_state(f::Formulation, bg, gauge::BSSNGauge, t, x)
     D = promote_type(typeof(t), typeof(x[1]))
@@ -142,6 +211,9 @@ down, so that it is a kernel's body.
     g, dg = dmetric(bg, p)
     return state_from_metric(f, g, dg, _gauge_in(D, gauge))
 end
+
+@inline exact_state(f::Formulation, bg::PunctureData, gauge::BSSNGauge, t, x) =
+    _puncture_state(f, bg, x)
 
 # --- cases ------------------------------------------------------------------------------
 
@@ -317,6 +389,44 @@ function hole_case(::Type{T}=Float64; M=one(T), a=zero(T), ε=M, halfwidth,
                                       Val(3)),
                     rotating=kind === :rotating ? (1, 2) : nothing, ε_KO=ε_KO,
                     caps=caps, mass=M, spin=a, excision_radius=rx, chunk=chunk, kwargs...)
+end
+
+"""
+    puncture_case(T = Float64; M = 1, halfwidth, octant = true, ε_KO = 1//5,
+                  gauge, caps, formulation = Z4c(), excision_radius = M/2,
+                  precollapsed = true, horizon = nothing, chunk)
+
+A single puncture at the origin ([`PunctureData`](@ref)) in a Dirichlet box:
+the octant `[0, halfwidth]³`, mirrored in all three planes, or with
+`octant = false` the box `[−halfwidth, halfwidth]³`.
+
+The gauge defaults to Hilditch et al.'s (arXiv:1212.2901, eqs. 11–12, with
+their `μ_L = 2/α`, `μ_S = 1/α²`, `η = 2/M`): `∂ₜα = −2αK + β·∂α`,
+`∂ₜβ^i = Γ̃^i − (2/M) β^i + β·∂β^i`, which is `BSSNGauge` with `f = 2`,
+`n = 1`, `C = 1`, `η = 2/M` and no `A` or `B` equation. The data's zero
+sources make it exactly that gauge. Nothing divides by the lapse, so its floor
+is McLachlan's `α_min = 10⁻⁸`. The norms skip the ball `r < excision_radius`,
+by default the initial horizon `M/2`.
+
+The outer boundary holds the initial data, which the gauge does not keep: its
+drift there is small for a distant boundary, and a radiative condition is
+future work (`PLAN.md`).
+"""
+function puncture_case(::Type{T}=Float64; M=one(T), halfwidth, octant::Bool=true,
+                       ε_KO=T(1) / T(5),
+                       gauge=BSSNGauge{T}(; f=2, n=1, C=1, η=2 / T(M), evolve_A=false,
+                                          evolve_B=false),
+                       caps=BSSNCaps{T}(; α_min=T(1) / T(100_000_000)),
+                       formulation::Formulation=Z4c(), excision_radius=T(M) / 2,
+                       precollapsed::Bool=true, chunk, kwargs...) where {T}
+    return BSSNCase(T, PunctureData{T}(M; precollapsed=precollapsed);
+                    box=ntuple(_ -> (octant ? zero(T) : -T(halfwidth), T(halfwidth)),
+                               Val(3)),
+                    periodic=(false, false, false),
+                    reflecting=ntuple(_ -> (octant, false), Val(3)), ε_KO=ε_KO,
+                    gauge=gauge, caps=caps, mass=M, spin=0,
+                    excision_radius=excision_radius, chunk=chunk, formulation=formulation,
+                    kwargs...)
 end
 
 # --- forests ----------------------------------------------------------------------------

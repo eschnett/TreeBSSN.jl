@@ -368,3 +368,33 @@ end
         end
     end
 end
+
+# --- the puncture -----------------------------------------------------------------
+
+@testset "Puncture data satisfy the constraints, and are finite at the puncture" begin
+    bg = PunctureData(1.0)
+    for x in (SVector(0.3, 0.1, -0.2), SVector(0.5, 0.0, 0.0), SVector(2.0, 1.0, 3.0))
+        for (form, ex) in ((BSSN(), exact_derivatives), (Z4C, exact_derivatives_z4c))
+            u, d1, d2, adv = ex(bg, 0.0, x)
+            c = state_constraints_point(form, Float64, u, d1, d2)
+            @test abs(c.H) < 1e-12 && maximum(abs, c.M) < 1e-12 &&
+                  maximum(abs, c.cXt) < 1e-14
+            # Hilditch et al.'s gauge starts at rest: K = 0, β = 0, Γ̃ = 0
+            g = BSSNGauge(; C=1, η=2, evolve_A=false, evolve_B=false)
+            rhs = state_rhs_point(form, Float64, u, d1, d2, adv, g)
+            @test rhs[IALPHA] == 0 && all(iszero, rhs[(OBETA + 1):(OBETA + 3)])
+            @test u[IA] == 0 && all(iszero, u[(OB + 1):(OB + 3)])
+        end
+    end
+    # ψ = 2 at r = M/2: χ = 1/16, φ = ln 2, and the pre-collapsed lapse 1/4
+    x = SVector(0.3, 0.4, 0.0)
+    @test exact_state(Z4C, bg, GAUGE, 0.0, x)[1] ≈ 1 / 16
+    @test exact_state(BSSN(), bg, GAUGE, 0.0, x)[1] ≈ log(2)
+    @test exact_state(Z4C, bg, GAUGE, 0.0, x)[IALPHA] ≈ 1 / 4
+    @test exact_state(BSSN(), PunctureData(1.0; precollapsed=false), GAUGE, 0.0, x)[IALPHA] == 1
+    # at the puncture χ and α vanish, and BSSN's φ is held finite
+    u0 = exact_state(Z4C, bg, GAUGE, 0.0, SVector(0.0, 0.0, 0.0))
+    @test u0[1] == 0 && u0[IALPHA] == 0
+    @test isfinite(exact_state(BSSN(), bg, GAUGE, 0.0, SVector(0.0, 0.0, 0.0))[1])
+    @test horizon_seed_radius(bg, 1.0, 0.0) == 0.5
+end

@@ -7,6 +7,7 @@
 - [The gauge, derived](#the-gauge-derived)
 - [Z4c](#z4c)
 - [The smoothed hole](#the-smoothed-hole)
+- [The puncture](#the-puncture)
 - [Discretization](#discretization)
 - [The limiter and the caps](#the-limiter-and-the-caps)
 - [Boundaries and symmetries](#boundaries-and-symmetries)
@@ -352,6 +353,70 @@ derivatives from automatic differentiation:
   kept for comparability. A smoother one would need a polynomial in `r⁴`
   or a different radius.
 
+## The puncture
+
+Added 2026-10-11, after Kerr-Schild's growing mode and its gauge source
+(above), to see moving punctures as they are used: a single non-spinning
+puncture, Hilditch et al.'s gauge, no `A` or `B`.
+
+**The data** (`PunctureData`, `puncture_case`) are Brill–Lindquist:
+- `γ_ij = ψ⁴δ_ij` with `ψ = 1 + M/(2r)`, and `K_ij = 0`, `β = 0`;
+- the pre-collapsed lapse `α = ψ⁻²` (Brügmann et al. 2008);
+- the horizon at `r = M/2`, with `M_irr = M`.
+
+They are written into the state directly:
+- Z4c's `χ = (2r/(2r + M))⁴` and `α` are finite at the origin, where both
+  vanish. So the puncture sits on a vertex of the octant's grid, held by the
+  floors `χ_min = 10⁻¹⁰` and `α_min = 10⁻⁸`.
+- BSSN's `φ = ln ψ` is infinite there, and is written as
+  `−ln(max(χ, 10⁻¹⁰))/4`.
+- The `A` and `B` slots are zero: as frozen sources this is the paper's gauge
+  without a source, and as `A`, `B` it satisfies `𝒞 = 0`.
+
+**The gauge** is Hilditch et al.'s eqs. (11)–(12) with their `μ_L = 2/α`,
+`μ_S = 1/α²`, `η = 2/M`: `f = 2`, `n = 1`, `C = 1`, `η = 2/M`,
+`evolve_A = evolve_B = false`. Nothing divides by the lapse.
+
+**The mesh.** The horizon starts at `M/2` and moves out to about `M` as the
+slice becomes a trumpet. So the run starts with one or two levels more than
+it ends with, and `evolve!`'s `coarsen_at` drops the finest level at the
+given times. TreeAMR's `regrid!` restricts the data onto the parents, and
+`dt` doubles with the finest spacing.
+
+**The outer boundary** holds the initial data, which the gauge does not keep.
+For a boundary at `L` the gauge's drift arrives after about `L/√2`.
+
+**Measured** (2026-10-11, Symmetry job 572887, one H200, 21 min to `t = 100`).
+The run: Z4c with `κ₁ = 0.02`, the reflecting octant `[0, 128]³`, `N = 32`, and
+cubes of radii 64…1/2 with 64 cells per radius, so `h = 1/128` on `[0, 1/2]`.
+The finest level went at `t = 5`, the next at `t = 20`, leaving `h = 1/32` on
+`[0, 2]`.
+
+- **The horizon grows** from `r = 0.50`:
+
+  | `t` | 2 | 5 | 10 | 20 | 50 | 100 |
+  |---|---|---|---|---|---|---|
+  | `r` | 0.63 | 0.87 | 1.11 | 1.095 | 1.18 | 1.23 |
+
+  So both level drops came with it well outside the coarsened cube. It still
+  creeps outward at `t = 100`.
+- **`M_irr − M`:**
+  - within `4·10⁻⁸` to `t = 20`;
+  - then a steady drift, `−1.2·10⁻⁶` at `t = 40` and `−7.7·10⁻⁶` at
+    `t = 100`.
+- **The slice becomes a trumpet.** At `t = 100` along the `x` axis, `α` and
+  `χ` rise from zero at the puncture, `α` linearly and `χ` like `r²`. `βˣ`
+  peaks at 0.21 near `r = 1`. `α_min` settles at `6·10⁻³`, and the caps stop
+  acting after `t = 10`.
+- **The constraints near the hole are stationary from `t ≈ 25`.** `H` (L2) is
+  `1.4·10⁻⁶` in `[1, 1.5)`, `9·10⁻⁷` in `[1.5, 2.25)` and `2.2·10⁻⁷` in
+  `[2.25, 3)`, unchanged to two digits to `t = 100`. **There is no growing
+  mode.**
+- **Only `[8, ∞)` grows:** `5·10⁻⁸` at `t = 25`, `10⁻⁶` at `t = 60`,
+  `2.8·10⁻⁶` at `t = 100`. That is the outgoing gauge pulse crossing the
+  refinement boundaries (16, 32, 64) and meeting the Dirichlet face at 128.
+  It is what makes the overall `H` rise.
+
 ## Discretization
 
 - **Derivatives.** Centered order `q` (default 4) for every derivative but
@@ -434,6 +499,17 @@ The mask is `ExcludedSphere(center, r₊/2)` for a hole (`hole_case`'s
 TreeGH's norms leave out its layer and core, which are larger; a comparison
 should read both codes' norms over a common shell (`level_constraint_norms`,
 `masked_norms` with a mask of the caller's).
+
+**SimWatch's thumbnails** (`hole_runs.jl`, `test/simwatch_plots.jl`, added
+2026-10-11). Each is a 400×300 PNG on a dark background in `<out>/plots/`,
+written by way of a rename and listed under `[[images]]`:
+- the horizon's coordinate radius and `M_irr − M`;
+- `H` per shell;
+- `α`, `χ` and `βˣ` along the `x` axis.
+
+CairoMakie comes from the stacked environment `test/plots`, so the test
+suite does not load it. A figure that fails is warned about and never stops
+the run.
 
 ## Measured results
 
