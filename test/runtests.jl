@@ -15,6 +15,13 @@ using TreeBSSN
     include("convergence_tests.jl")
     include("symmetry_tests.jl")
     include("driver_tests.jl")
+    # ThreePunctures is not a test dependency (it is unregistered and has no
+    # remote); with it in the environment, the spinning puncture is tested too
+    if Base.find_package("ThreePunctures") === nothing
+        @info "ThreePunctures is not in the environment: skipping kerr_puncture_tests.jl"
+    else
+        include("kerr_puncture_tests.jl")
+    end
     include("type_tests.jl")
     include("threading_tests.jl")
 end

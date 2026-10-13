@@ -16,6 +16,12 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 TreeAMR = "91bc416d-811c-44c1-9bc4-b9c8bbdbbd08"
 
+[weakdeps]
+ThreePunctures = "73d066b9-c577-4778-a2c7-94e363ed6862"
+
+[extensions]
+TreeBSSNThreePuncturesExt = "ThreePunctures"
+
 [sources]
 ApparentHorizonFinder = {rev = "main", url = "https://github.com/eschnett/ApparentHorizonFinder.jl"}
 IMEXRungeKutta = {rev = "main", url = "https://github.com/eschnett/IMEXRungeKutta.jl"}

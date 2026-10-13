@@ -67,3 +67,25 @@ end
     @test rec[1].r_mean ≈ 1 / 2 rtol = 2e-2
     @test rec[3].horizon_success
 end
+
+@testset "coarsen_horizon drops the finest level once the horizon is clear of it" begin
+    T = Float64
+    case = puncture_case(T; M=1, halfwidth=2, chunk=1 // 4,
+                         horizon=Horizon(T; every=1, N=12))
+    # roots of width 1 (h = 1/8), then h = 1/16 on [0, 1] and h = 1/32 on [0, 1/2]:
+    # each cube is one parent block's children, so the finest level reaches
+    # exactly 1/2. The horizon starts at 1/2 and grows, so with ρ = 1 that level
+    # goes at the first record after t = 0, and [0, 1] stays.
+    forest = hole_forest(T, case; N=8, roots=2, radii=[1 // 2, 1 // 4])
+    @test TreeBSSN.finest_extent(T, forest, case.center) == 1 / 2
+    # below 1 it would remove the level holding the horizon
+    @test_throws ArgumentError evolve!(T, case; forest=forest, q=Q, ops=OPS,
+                                       t_end=1 // 4, coarsen_horizon=1 // 2)
+    out = evolve!(T, case; forest=forest, q=Q, ops=OPS, t_end=1 // 2, coarsen_horizon=1)
+    rec = out.records
+    @test all(r -> r.finite && r.horizon_success, rec)
+    @test rec[1].r_min ≈ 1 / 2 rtol = 1e-4
+    @test 1 / 2 < rec[2].r_min < 1
+    @test rec[1].h == 1 / 32 && rec[2].h == 1 / 32 && rec[3].h == 1 / 16
+    @test length(out.levels) == 2
+end

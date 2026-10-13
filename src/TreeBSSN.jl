@@ -32,7 +32,7 @@ export apply_stencil, apply_mixed_stencil
 
 # Backgrounds, cases and initial data
 export SmoothedKerrSchild, smoothed_radius, horizon_radius, bssn_state, exact_state
-export PunctureData, horizon_seed_radius
+export PunctureData, KerrPunctureData, kerr_puncture_state, horizon_seed_radius
 export BSSNCase, minkowski_case, kerr_schild_box_case, hole_case, puncture_case
 export bssn_forest, hole_forest, state_callback, fill_exact!, add_noise!
 
@@ -53,7 +53,7 @@ export constraint_norms, level_constraint_norms, error_norms
 export Horizon, BSSNADMProvider, bssn_interpolate, find_bssn_horizon, horizon_radii
 
 # The driver
-export evolve!, forest_levels, state_extrema
+export evolve!, forest_levels, state_extrema, variable_shells
 
 # SimWatch status files
 export SimWatchWriter, simwatch_update!, simwatch_finish!, simwatch_document

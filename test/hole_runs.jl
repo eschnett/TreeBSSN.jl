@@ -5,18 +5,23 @@
 #     julia --project=test -t 8 test/hole_runs.jl key=value ...
 #
 #   data=ks|puncture                the smoothed Kerr-Schild hole, or a single
-#                                   non-spinning puncture (`puncture_case`), whose
-#                                   defaults differ: the reflecting octant
-#                                   [0, 128]³, radii 64,…,1,1/2 at N=16 roots=2,
-#                                   Z4c, Hilditch et al.'s gauge (C=1 eta=2/M
-#                                   evolve_A=0 evolve_B=0), alpha_min=1e-8, and
-#                                   shells from r = 1
+#                                   puncture (`puncture_case`), whose defaults
+#                                   differ: the octant [0, 128]³ (reflecting, or
+#                                   rotating for a ≠ 0), radii 64,…,1,1/2 at N=16
+#                                   roots=2, Z4c, Hilditch et al.'s gauge (C=1
+#                                   eta=2/M evolve_A=0 evolve_B=0), a=0,
+#                                   alpha_min=1e-8, chi_min=1e-4, and shells from
+#                                   r = 1. With
+#                                   a ≠ 0 it is ThreePunctures' quasi-isotropic
+#                                   Kerr slice, which must be in the environment
 #   a=4/5 M=1 eps=1                 the hole's spin, mass and smoothing radius
 #   octant=rotating|reflecting|none the symmetry (reflecting needs a = 0)
 #   L=128 N=32 roots=4              the box [0, L]³, blocks of N³, roots³ root blocks
 #   radii=64,32,16,8,4              the nested refined cubes [0, R]³
 #   t_end=128 chunk=1 cfl=2/5 q=4   the run
 #   coarsen_at=8,16                 times at which the finest level goes
+#   coarsen_horizon=5/4             and whenever the horizon's smallest radius
+#                                   exceeds this times the finest level's extent
 #   eko=1/5                         the Kreiss–Oliger amplitude
 #   alpha_driver=1 eta=1 f=2 C=3/4  the gauge
 #   advect_lapse=1 advect_shift=1   McLachlan's advectLapse, advectShift and
@@ -38,6 +43,13 @@
 #                                   (its r_1 and √(r₊² + a²) by default), so that
 #                                   the two codes' norms are over the same points
 #   out=output/<name> name=<label>  where `record.csv` and `simwatch.toml` go
+#   var_shells=1/8,1/4,…            the shell edges (from 0) of `variables.csv`:
+#                                   per record, shell and evolved variable, the
+#                                   largest |u| and the largest grid-scale
+#                                   roughness (`variable_shells`), to see which
+#                                   variable goes bad first. Puncture default
+#                                   1/8,1/4,1/2,1,2,4,16; Kerr-Schild
+#                                   1/2,1,67/50,9/4,5,16
 #   plots=1 plot_every=1            SimWatch's thumbnails in <out>/plots/ every
 #                                   `plot_every` records (`simwatch_plots.jl`,
 #                                   CairoMakie from the stacked environment
@@ -71,14 +83,17 @@ puncture = opt("data", "ks") == "puncture"
 a = rat(opt("a", puncture ? "0" : "4/5"))
 M = rat(opt("M", "1"))
 ε = rat(opt("eps", "1"))
-symmetry = Symbol(opt("octant", puncture ? "reflecting" : "rotating"))
+symmetry = Symbol(opt("octant", puncture && iszero(a) ? "reflecting" : "rotating"))
 L = rat(opt("L", "128"))
 N = parse(Int, opt("N", puncture ? "16" : "32"))
 roots = parse(Int, opt("roots", puncture ? "2" : "4"))
 radii = [rat(r) for r in split(opt("radii", puncture ? "64,32,16,8,4,2,1,1/2" :
                                                "64,32,16,8,4"), ',') if !isempty(r)]
 coarsen_at = [rat(t) for t in split(opt("coarsen_at", ""), ',') if !isempty(t)]
-puncture && !iszero(a) && error("data=puncture is a non-spinning puncture: a must be 0")
+coarsen_horizon = haskey(OPTIONS, "coarsen_horizon") ? rat(OPTIONS["coarsen_horizon"]) :
+                  nothing
+# a spinning puncture is ThreePunctures' slice, through TreeBSSN's extension
+puncture && !iszero(a) && @eval using ThreePunctures
 t_end = rat(opt("t_end", "128"))
 chunk = rat(opt("chunk", "1"))
 cfl = rat(opt("cfl", "2/5"))
@@ -96,8 +111,13 @@ capkeys = ("alpha_min" => :α_min, "alpha_max" => :α_max, "phi_max" => :φ_max,
            "K_max" => :K_max, "At_max" => :At_max, "Xt_max" => :Xt_max,
            "A_max" => :A_max, "beta_max" => :β_max, "B_max" => :B_max,
            "chi_min" => :χ_min, "Theta_max" => :Θ_max)
-caps = BSSNCaps{T}(; α_min=puncture ? T(1) / T(100_000_000) : T(1) / T(1000),
-                   (s => T(rat(OPTIONS[k])) for (k, s) in capkeys if haskey(OPTIONS, k))...)
+# the defaults of `hole_case` and `puncture_case`, then the options
+capvals = Dict{Symbol,Any}(:α_min => puncture ? T(1) / T(100_000_000) : T(1) / T(1000))
+puncture && (capvals[:χ_min] = T(1) / T(10_000))
+for (k, s) in capkeys
+    haskey(OPTIONS, k) && (capvals[s] = T(rat(OPTIONS[k])))
+end
+caps = BSSNCaps{T}(; capvals...)
 formulation = opt("formulation", puncture ? "z4c" : "bssn") == "z4c" ?
               Z4c{T}(; κ1=rat(opt("kappa1", "1/50")), κ2=rat(opt("kappa2", "0"))) : BSSN()
 finder = parse(Int, opt("finder", "4"))
@@ -125,8 +145,9 @@ outdir = mkpath(abspath(opt("out", joinpath(@__DIR__, "..", "output", name))))
 horizon = finder > 0 ? Horizon(T; every=finder, N=parse(Int, opt("horizon_N", "16"))) :
           nothing
 case = puncture ?
-       puncture_case(T; M=M, halfwidth=L, octant=symmetry !== :none, ε_KO=eko, gauge=gauge,
-                     caps=caps, chunk=chunk, formulation=formulation, horizon=horizon) :
+       puncture_case(T; M=M, a=a, halfwidth=L, octant=symmetry === :none ? false : symmetry,
+                     ε_KO=eko, gauge=gauge, caps=caps, chunk=chunk,
+                     formulation=formulation, horizon=horizon) :
        hole_case(T; M=M, a=a, ε=ε, halfwidth=L, octant=symmetry === :none ? false : symmetry,
                  ε_KO=eko, gauge=gauge, caps=caps, chunk=chunk, formulation=formulation,
                  horizon=horizon)
@@ -137,7 +158,8 @@ r₊ = horizon_radius(Float64(M), Float64(a))
 M_irr_kerr = sqrt(M * r₊ / 2)
 println("hole_runs: ", join(ARGS, " "))
 println("  levels ", levels, ", h_min = ", h_min, ", ", nleaves(forest), " blocks of ", N, "³")
-println(puncture ? "  a puncture, horizon at r = M/2 initially" : "  r₊ = $r₊",
+println(puncture ? "  a puncture, horizon at r = $(sqrt(M^2 - a^2) / 2) initially" :
+        "  r₊ = $r₊",
         ", Kerr's M_irr = ", M_irr_kerr, ", out = ", outdir)
 flush(stdout)
 
@@ -167,6 +189,37 @@ flush(shells_csv)
 # Point-weighted norms per shell, as TreeGeneralizedHarmonic's octant_runs.jl
 # reports them: the constraints, the error against Kerr-Schild and the lapse's
 # part of it.
+var_edges = vcat([0.0], [Float64(rat(x)) for x in split(opt("var_shells",
+                                                           puncture ? "1/8,1/4,1/2,1,2,4,16" :
+                                                           "1/2,1,67/50,9/4,5,16"), ',')],
+                 [Inf])
+var_names = variable_names(formulation)
+# the groups the log line and the roughness figure show: each a name and slots
+var_groups = [("χ" => [1]), ("γ̃" => collect(2:7)), ("K" => [8]), ("Ã" => collect(9:14)),
+              ("Γ̃" => collect(15:17)), ("α" => [18]), ("β" => collect(20:22)),
+              (formulation isa Z4c ? ["Θ" => [26]] : [])...]
+formulation isa Z4c || (var_groups[1] = "φ" => [1])
+vars_csv = open(joinpath(outdir, "variables.csv"), "w")
+println(vars_csv, "t,r_lo,r_hi,var,max_abs,rough,rough_r")
+flush(vars_csv)
+
+# Per record: `variables.csv`, and the roughest shell of each group of variables
+# for the log, `(group, roughness, radius)`.
+function variable_rows(p, t, u)
+    vs = variable_shells(p, u; edges=var_edges)
+    ns = length(var_edges) - 1
+    for sh in 1:ns, v in eachindex(var_names)
+        println(vars_csv, join((fmt(Float64(t)), fmt(var_edges[sh]), fmt(var_edges[sh + 1]),
+                                var_names[v], fmt(vs.umax[sh, v]), fmt(vs.rough[sh, v]),
+                                fmt(vs.rough_r[sh, v])), ","))
+    end
+    flush(vars_csv)
+    return map(var_groups) do (name, slots)
+        m, k = findmax(vs.rough[:, slots])
+        (name, m, vs.rough_r[:, slots][k])
+    end
+end
+
 levels_csv = open(joinpath(outdir, "levels.csv"), "w")
 println(levels_csv, "t,level,points,ham_l2,ham_linf,mom_l2,mom_linf,gam_l2,gam_linf")
 flush(levels_csv)
@@ -240,15 +293,19 @@ last_extra = Ref{Any}(nothing)
 plot_history = plots ? PlotHistory([@sprintf("[%g, %g)", shell_edges[i], shell_edges[i + 1])
                                      for i in 1:(length(shell_edges) - 1)]) : nothing
 plot_count = Ref(0)
+rough_history = plots ? RoughHistory(first.(var_groups)) : nothing
 
 function observe(p, t, u, row)
     steps[] += row.steps
     sh = shell_rows(p, t, u)
+    groups = variable_rows(p, t, u)
+    println("    rough ", join((@sprintf("%s %.1e@%.2f", g...) for g in groups), "  "))
     if plots
+        push_rough_history!(rough_history, row.t, groups)
         push_plot_history!(plot_history, row,
                            Dict(v["range"] => v["ham_l2"] for v in values(sh)), M_irr_kerr)
         iszero(mod(plot_count[], plot_every)) &&
-            write_plots(outdir, plot_history, p, u, t, formulation)
+            write_plots(outdir, plot_history, p, u, t, formulation; rough=rough_history)
         plot_count[] += 1
     end
     nearsh = get(sh, NEAR, Dict{String,Any}())
@@ -307,7 +364,7 @@ out = try
     evolve!(T, case; forest=forest, q=q, ops=Operators(prolongation=q + 2,
                                                          restriction=q + 2),
             t_end=t_end, chunk=chunk, cfl=cfl, observer=observe, backend=backend,
-            coarsen_at=coarsen_at)
+            coarsen_at=coarsen_at, coarsen_horizon=coarsen_horizon)
 catch err
     simwatch_finish!(sw; status="failed", message=sprint(showerror, err),
                      time_end=Float64(t_end), time_unit="M",
@@ -318,6 +375,7 @@ end
 close(csv)
 close(shells_csv)
 close(levels_csv)
+close(vars_csv)
 ok = out.records[end].finite && out.records[end].t ≥ Float64(t_end) * (1 - 1e-12)
 simwatch_finish!(sw; status=ok ? "finished" : "failed", iteration=steps[],
                  time=out.records[end].t, time_end=Float64(t_end), time_unit="M",

@@ -176,6 +176,64 @@ Base.nameof(pd::PunctureData) =
 end
 
 """
+    KerrPunctureData(M, a; precollapsed = true)
+    KerrPunctureData{T}(M, a; precollapsed = true)
+
+A spinning puncture of mass `M` and spin parameter `a` (`|a| < M`, along `+z`)
+at the origin: the maximal Boyer–Lindquist slice of Kerr in quasi-isotropic
+coordinates, from ThreePunctures (`kerr_psiK`, `kerr_gammatilde`,
+`kerr_extrinsic`):
+
+    γ_ij = ψ_K⁴ γ̃^K_ij,   γ̃^K = δ + C m⊗m,   m = (−y, x, 0),   K = 0,
+
+with the closed-form `K_ij`, `β = 0`, and the pre-collapsed lapse `α = ψ_K⁻²`
+(`α = 1` with `precollapsed = false`). The horizon is the throat
+`r̄₊ = √(M² − a²)/2`; at `a = 0` this is [`PunctureData`](@ref) exactly.
+
+The state is the BSSN or Z4c one of that slice:
+- `γ̃ = γ̃^K/(det γ̃^K)^{1/3}`, which has unit determinant;
+- `χ = ψ_K⁻⁴ (det γ̃^K)^{−1/3}`, BSSN's `φ = −ln(max(χ, 10⁻¹⁰))/4`;
+- `Ã_ij = χ K_ij`, and `Γ̃^i` from `γ̃`'s derivatives by `ForwardDiff`;
+- at the origin, where the throat's far end is compactified, the limits:
+  `χ = α = 0`, `γ̃ = δ`, and everything else zero.
+
+`A` and `B` are zero, as for [`PunctureData`](@ref). It needs ThreePunctures
+loaded (`using ThreePunctures`), which brings in this package's extension
+`TreeBSSNThreePuncturesExt`.
+"""
+struct KerrPunctureData{T}
+    mass::T
+    spin::T
+    precollapsed::Bool
+end
+
+function KerrPunctureData{T}(mass, spin; precollapsed::Bool=true) where {T}
+    T(mass) > 0 || throw(ArgumentError("the puncture's mass must be positive, got $mass"))
+    abs(T(spin)) < T(mass) || throw(ArgumentError(
+        "the spin parameter must satisfy |a| < M, got a = $spin and M = $mass"))
+    Base.get_extension(@__MODULE__, :TreeBSSNThreePuncturesExt) === nothing &&
+        throw(ArgumentError(
+            "KerrPunctureData evaluates ThreePunctures' quasi-isotropic Kerr slice: " *
+            "load it first (`using ThreePunctures`)"))
+    return KerrPunctureData{T}(T(mass), T(spin), precollapsed)
+end
+
+KerrPunctureData(mass, spin; kwargs...) =
+    KerrPunctureData{float(promote_type(typeof(mass), typeof(spin)))}(mass, spin; kwargs...)
+
+Base.nameof(pd::KerrPunctureData) =
+    "spinning puncture (M=$(pd.mass), a=$(pd.spin), " *
+    "$(pd.precollapsed ? "pre-collapsed" : "unit") lapse)"
+
+"""
+    kerr_puncture_state(formulation, data::KerrPunctureData, gauge, x) -> SVector
+
+[`KerrPunctureData`](@ref)'s state at `x`; its method is in the extension
+`TreeBSSNThreePuncturesExt`.
+"""
+function kerr_puncture_state end
+
+"""
     horizon_seed_radius(background, M, a) -> r
 
 The radius of the sphere the horizon finder starts from when it has no earlier
@@ -184,6 +242,8 @@ or `M/2` for a puncture ([`PunctureData`](@ref)).
 """
 horizon_seed_radius(bg, M, a) = (horizon_radius(M, a) + sqrt(horizon_radius(M, a)^2 + a^2)) / 2
 horizon_seed_radius(::PunctureData, M, a) = M / 2
+horizon_seed_radius(pd::KerrPunctureData, M, a) =
+    sqrt(pd.mass * pd.mass - pd.spin * pd.spin) / 2
 
 # --- the analytic state -------------------------------------------------------------
 
@@ -214,6 +274,10 @@ end
 
 @inline exact_state(f::Formulation, bg::PunctureData, gauge::BSSNGauge, t, x) =
     _puncture_state(f, bg, x)
+@inline function exact_state(f::Formulation, bg::KerrPunctureData, gauge::BSSNGauge, t, x)
+    D = promote_type(typeof(t), typeof(x[1]))
+    return kerr_puncture_state(f, bg, _gauge_in(D, gauge), x)
+end
 
 # --- cases ------------------------------------------------------------------------------
 
@@ -392,39 +456,59 @@ function hole_case(::Type{T}=Float64; M=one(T), a=zero(T), ε=M, halfwidth,
 end
 
 """
-    puncture_case(T = Float64; M = 1, halfwidth, octant = true, ε_KO = 1//5,
-                  gauge, caps, formulation = Z4c(), excision_radius = M/2,
+    puncture_case(T = Float64; M = 1, a = 0, halfwidth, octant, ε_KO = 1//5,
+                  gauge, caps, formulation = Z4c(), excision_radius,
                   precollapsed = true, horizon = nothing, chunk)
 
-A single puncture at the origin ([`PunctureData`](@ref)) in a Dirichlet box:
-the octant `[0, halfwidth]³`, mirrored in all three planes, or with
-`octant = false` the box `[−halfwidth, halfwidth]³`.
+A single puncture at the origin in a Dirichlet box: [`PunctureData`](@ref) at
+`a = 0`, or with a spin `a` along `+z` [`KerrPunctureData`](@ref), which needs
+ThreePunctures loaded. The box is the octant `[0, halfwidth]³`, or with
+`octant = false` the box `[−halfwidth, halfwidth]³`. The octant is mirrored in
+all three planes (`:reflecting`, the default without spin) or is the rotating
+octant (`:rotating`, the default with spin, as for [`hole_case`](@ref)).
 
 The gauge defaults to Hilditch et al.'s (arXiv:1212.2901, eqs. 11–12, with
 their `μ_L = 2/α`, `μ_S = 1/α²`, `η = 2/M`): `∂ₜα = −2αK + β·∂α`,
 `∂ₜβ^i = Γ̃^i − (2/M) β^i + β·∂β^i`, which is `BSSNGauge` with `f = 2`,
 `n = 1`, `C = 1`, `η = 2/M` and no `A` or `B` equation. The data's zero
 sources make it exactly that gauge. Nothing divides by the lapse, so its floor
-is McLachlan's `α_min = 10⁻⁸`. The norms skip the ball `r < excision_radius`,
-by default the initial horizon `M/2`.
+is McLachlan's `α_min = 10⁻⁸`. Z4c's `χ` is floored at `χ_min = 10⁻⁴`, not
+`BSSNCaps`' `10⁻¹⁰`: with `10⁻¹⁰` the spinning puncture's `Γ̃` runs away at the
+puncture and the run fails by `t ≈ 9` (`CODE.md`, "The puncture"). The norms
+skip the ball `r < excision_radius`, by default the initial horizon,
+`√(M² − a²)/2`.
 
 The outer boundary holds the initial data, which the gauge does not keep: its
 drift there is small for a distant boundary, and a radiative condition is
 future work (`PLAN.md`).
 """
-function puncture_case(::Type{T}=Float64; M=one(T), halfwidth, octant::Bool=true,
-                       ε_KO=T(1) / T(5),
+function puncture_case(::Type{T}=Float64; M=one(T), a=zero(T), halfwidth,
+                       octant=iszero(a) ? :reflecting : :rotating, ε_KO=T(1) / T(5),
                        gauge=BSSNGauge{T}(; f=2, n=1, C=1, η=2 / T(M), evolve_A=false,
                                           evolve_B=false),
-                       caps=BSSNCaps{T}(; α_min=T(1) / T(100_000_000)),
-                       formulation::Formulation=Z4c(), excision_radius=T(M) / 2,
+                       caps=BSSNCaps{T}(; α_min=T(1) / T(100_000_000),
+                                        χ_min=T(1) / T(10_000)),
+                       formulation::Formulation=Z4c(),
+                       excision_radius=sqrt(T(M)^2 - T(a)^2) / 2,
                        precollapsed::Bool=true, chunk, kwargs...) where {T}
-    return BSSNCase(T, PunctureData{T}(M; precollapsed=precollapsed);
-                    box=ntuple(_ -> (octant ? zero(T) : -T(halfwidth), T(halfwidth)),
-                               Val(3)),
+    kind = octant === false ? :none : octant === true ? :reflecting : octant
+    kind in (:none, :reflecting, :rotating) || throw(ArgumentError(
+        "octant is false, true (the same as :reflecting) or :rotating, got " *
+        "$(repr(octant))."))
+    kind === :reflecting && !iszero(a) && throw(ArgumentError(
+        "an octant mirrored in all three planes needs a puncture without spin, but " *
+        "a = $a. Use octant = :rotating."))
+    bg = iszero(a) ? PunctureData{T}(M; precollapsed=precollapsed) :
+         KerrPunctureData{T}(M, a; precollapsed=precollapsed)
+    return BSSNCase(T, bg;
+                    box=ntuple(_ -> (kind === :none ? -T(halfwidth) : zero(T),
+                                     T(halfwidth)), Val(3)),
                     periodic=(false, false, false),
-                    reflecting=ntuple(_ -> (octant, false), Val(3)), ε_KO=ε_KO,
-                    gauge=gauge, caps=caps, mass=M, spin=0,
+                    reflecting=ntuple(d -> (kind === :reflecting ||
+                                            (kind === :rotating && d == 3), false),
+                                      Val(3)),
+                    rotating=kind === :rotating ? (1, 2) : nothing, ε_KO=ε_KO,
+                    gauge=gauge, caps=caps, mass=M, spin=a,
                     excision_radius=excision_radius, chunk=chunk, formulation=formulation,
                     kwargs...)
 end
