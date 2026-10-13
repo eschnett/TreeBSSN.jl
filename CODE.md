@@ -367,7 +367,9 @@ puncture, Hilditch et al.'s gauge, no `A` or `B`.
 They are written into the state directly:
 - Z4c's `χ = (2r/(2r + M))⁴` and `α` are finite at the origin, where both
   vanish. So the puncture sits on a vertex of the octant's grid, held by the
-  floors `χ_min = 10⁻¹⁰` and `α_min = 10⁻⁸`.
+  floors `χ_min` and `α_min = 10⁻⁸`. `puncture_case`'s `χ_min` is `10⁻⁴`
+  since 2026-10-13; the non-spinning run below used `10⁻¹⁰`, and the spinning
+  ones need `10⁻⁴` (below).
 - BSSN's `φ = ln ψ` is infinite there, and is written as
   `−ln(max(χ, 10⁻¹⁰))/4`.
 - The `A` and `B` slots are zero: as frozen sources this is the paper's gauge
@@ -385,6 +387,105 @@ given times. TreeAMR's `regrid!` restricts the data onto the parents, and
 
 **The outer boundary** holds the initial data, which the gauge does not keep.
 For a boundary at `L` the gauge's drift arrives after about `L/√2`.
+
+**The spinning puncture** (`KerrPunctureData`, `puncture_case(; a)`, added
+2026-10-13) is ThreePunctures' quasi-isotropic Kerr slice: the maximal
+Boyer–Lindquist slice with `γ = ψ_K⁴ γ̃^K`, `γ̃^K = δ + C m⊗m`, and its
+closed-form `K_ij`. The horizon is the throat `r̄₊ = √(M² − a²)/2` (0.4 at
+`a = 0.6`, 0.22 at `a = 0.9`). `β = 0` and `α = ψ_K⁻²`, as for the
+non-spinning puncture.
+
+- **Why an extension.** ThreePunctures is unregistered and has no remote, so
+  it is a weak dependency with an extension, `TreeBSSNThreePuncturesExt`.
+  `kerr_puncture_tests.jl` runs only where it is in the environment; the
+  default suite skips it.
+- **How the state is built.** The static 4-metric `(α, β = 0, γ)` goes through
+  `bssn_from_metric`, which gives `φ`/`χ`, the unit-determinant `γ̃`, `Γ̃` and
+  `α`. `K` and `Ã` are then Kerr's. At the origin the state is the limit,
+  which is the non-spinning puncture's.
+- **Checked against automatic differentiation** at `a = 0.6` and `0.9`,
+  inside the throat, near the puncture and far out: `H`, `M_i`, `Γ̃` and
+  `det γ̃ − 1` vanish to `10⁻¹⁵`, and `tr K` to `10⁻¹⁷`. `a → 0` gives
+  `PunctureData` to `3·10⁻¹³`.
+- **On the mesh.** The initial horizon has Kerr's `M_irr` to `8·10⁻¹¹` and
+  `J = Ma` to `10⁻⁹` (rotating octant, `h = 1/128`).
+- **The outer boundary is worse than without spin.** `K_ij ≠ 0` with
+  `β = 0` changes `γ` at once, and the Dirichlet ghosts hold it. In an
+  `[0, 8]³` box this put `H ≈ 10⁻⁴` on the outermost level within `0.25 M`;
+  at `L = 128`, `|K| ~ J/r³` is about `10⁻⁶`.
+
+**Measured, spinning** (2026-10-13, Symmetry, one H200 each). The setup is
+the non-spinning run's, except:
+- the rotating octant `[0, 128]³`, cubes 64…1/2 with 64 cells per radius
+  (`a = 0.9`: also 1/4, so `h = 1/256`);
+- `coarsen_horizon = 5/4`.
+
+The failures came first; `χ_min` decides:
+
+| job | `a` | `χ_min` | level drops | result |
+|---|---|---|---|---|
+| 574238 | 0.6 | `10⁻¹⁰` | `ρ = 5/4` (at `t = 5`) | NaN at `t = 7` |
+| 574244 | 0.6 | `10⁻¹⁰` | none | `α` at its floor at `t = 7`, NaN at `t = 9` |
+| 574245 | 0.6 | `10⁻¹⁰` | `ρ = 2` (never reached) | as 574244 |
+| 574246 | 0.6 | `10⁻⁴` | `ρ = 5/4` (at `t = 5`) | `t = 100` |
+| 574252 | 0.9 | `10⁻⁴` | `ρ = 5/4` (`[0, 1/4]` at `t ≈ 6`) | `t = 100` |
+
+- **The level drop is not the cause; the floor `χ_min = 10⁻¹⁰` is.** Without a
+  drop the run fails two M later. The non-spinning puncture ran with
+  `10⁻¹⁰`.
+- **What goes bad first is `Γ̃` at the puncture** (574250, a rerun of 574238
+  with records every `M/4` and `variables.csv`). Within `r < 1/8`, between
+  `t = 4.5` and `5`, right after the drop:
+  - `max|Γ̃|` goes from 0.12 to 7.9, and its roughness from `2·10⁻⁵` to 2.5,
+    at `r ≈ 0.047`: three points from the origin at the new `h = 1/64`;
+  - `Θ` follows there, from `2·10⁻³` to 0.55, and `γ̃` and `β` turn rough;
+  - `α` reaches its floor about an M later.
+- **The early constraint pulse is truncation error** (574243, `[0, 16]³` to
+  `t = 2`). `H` in `[1, 1.5)` at `t = 1` is `1.4·10⁻³`, `3.4·10⁻⁴` and
+  `5.3·10⁻⁵` at `N = 16, 32, 64`, an order of 2–2.7. `a = 0` on the same
+  rotating octant gives `1.5·10⁻⁷`, so the seam is not involved. The spinning
+  slice has `|Γ̃|` up to 1.2 near the puncture, where the non-spinning one has
+  none.
+- **The coarsening is exact.** Coarsened initial data equal the exact data on
+  the coarser mesh bit for bit, on both octants, with and without spin.
+
+The two runs that reached `t = 100`:
+
+| | `a = 0.6` | `a = 0.9` |
+|---|---|---|
+| horizon `r̄`, `t = 0 → 10 → 100` | `0.40 → 0.83–0.88 → 0.89–0.95` | `0.22 → 0.36–0.48 → 0.41–0.54` |
+| `M_irr` − Kerr, largest to `t = 100` | `−2.9·10⁻⁶` (drifting) | `−1.8·10⁻⁶` |
+| `J − Ma` at `t = 100` | `+1.7·10⁻⁶` | `−1.2·10⁻⁵` |
+| `H` in `[1, 1.5)`, `t = 25 → 100` | `5.7·10⁻⁶ → 3.6·10⁻⁶` | `1.9·10⁻⁵ → 1.7·10⁻⁶` |
+| values the floors held per chunk | `~10⁵` while the trumpet forms, 640 from `t = 20` | `1.9·10⁵` at `t = 6`, 3840 from `t = 40` |
+| wall time | 44 min | 91 min |
+
+In both, the constraints near the hole stop decaying after `t ≈ 50` and
+stay put. There is no growing mode.
+
+**`variables.csv`** (`variable_shells`, `hole_runs.jl`'s `var_shells`, added
+2026-10-13) records, per record, shell and evolved variable:
+- the largest `|u|`;
+- the largest undivided sixth difference along an axis (the `q = 4`
+  Kreiss–Oliger operator without `ε/h`): grid-scale roughness, `O(h⁶)` on
+  smooth data;
+- the radius of that roughness.
+
+It is computed on the host from a copy of the state. The log prints each
+group's roughest shell after every record, and `plots/roughness.png` draws it
+against `t`.
+
+**`bssn_from_metric` was not type-stable** from 2efd222 to c587ea5. A
+variable a generator captured was assigned again and so boxed. Every exact
+state failed to compile for a GPU (job 574160); the CPU only ran slower.
+`pointwise_tests.jl` now requires the exact state to be inferred and to
+allocate nothing.
+
+**`coarsen_horizon = ρ`.** The spinning horizons start smaller and grow by
+amounts not known in advance, so `evolve!` can also drop the finest level
+whenever the horizon's smallest radius exceeds `ρ` times that level's extent
+about the center. `ρ ≥ 1` is enforced, so the level holding the horizon is
+never the one removed.
 
 **Measured** (2026-10-11, Symmetry job 572887, one H200, 21 min to `t = 100`).
 The run: Z4c with `κ₁ = 0.02`, the reflecting octant `[0, 128]³`, `N = 32`, and

@@ -8,6 +8,8 @@
 #                    its smallest to its largest) and M_irr − M_irr(Kerr)
 #   constraints.png  H in each shell and over the whole mask, against t
 #   profiles.png     α, χ (BSSN: e^{−4φ}) and β^x along the x axis, now
+#   roughness.png    each group of variables' largest grid-scale roughness
+#                    (`variable_shells`), against t: which goes bad first
 
 using Printf: @sprintf
 using StaticArrays: SVector
@@ -131,20 +133,58 @@ function plot_profiles(dir, p, u, t, formulation; r_max=6.0, n=241)
     save_atomic(dir, "profiles.png", fig)
 end
 
+# Each group's largest roughness per record (`variable_shells`).
+struct RoughHistory
+    t::Vector{Float64}
+    names::Vector{String}
+    vals::Vector{Vector{Float64}}
+end
+
+RoughHistory(names) = RoughHistory(Float64[], collect(names), [Float64[] for _ in names])
+
+function push_rough_history!(h::RoughHistory, t, groups)
+    push!(h.t, t)
+    for (i, g) in enumerate(groups)
+        push!(h.vals[i], g[2])
+    end
+    return h
+end
+
+function plot_roughness(dir, h::RoughHistory)
+    fig = dark_figure()
+    ax = dark_axis(fig[1, 1]; xlabel="t / M", ylabel="6th difference", yscale=log10,
+                   title="grid-scale roughness, largest per group")
+    colors = Makie.wong_colors()
+    drawn = false
+    for (i, name) in enumerate(h.names)
+        y = h.vals[i]
+        k = findall(v -> isfinite(v) && v > 0, y)
+        isempty(k) && continue
+        lines!(ax, h.t[k], y[k]; color=colors[mod1(i, length(colors))], label=name,
+               linestyle=i > length(colors) ? :dash : :solid)
+        drawn = true
+    end
+    drawn && dark_legend(:rb, ax)
+    save_atomic(dir, "roughness.png", fig)
+end
+
 const PLOT_IMAGES = [
     (file="plots/horizon.png", title="Horizon",
      description="The horizon's coordinate radius (mean, band from smallest to largest) and M_irr − M."),
     (file="plots/constraints.png", title="Constraints",
      description="H, L2, in each shell and over the whole mask (dashed)."),
     (file="plots/profiles.png", title="Profiles",
-     description="Lapse, conformal factor and shift along the x axis, at the latest record.")]
+     description="Lapse, conformal factor and shift along the x axis, at the latest record."),
+    (file="plots/roughness.png", title="Roughness",
+     description="Each group of variables' largest undivided sixth difference: which goes bad first.")]
 
-# All three, each in its own `try`: a figure must never stop a run.
-function write_plots(outdir, h::PlotHistory, p, u, t, formulation)
+# All of them, each in its own `try`: a figure must never stop a run.
+function write_plots(outdir, h::PlotHistory, p, u, t, formulation; rough=nothing)
     dir = joinpath(outdir, "plots")
     for (name, f) in (("horizon", () -> plot_horizon(dir, h)),
                       ("constraints", () -> plot_constraints(dir, h)),
-                      ("profiles", () -> plot_profiles(dir, p, u, t, formulation)))
+                      ("profiles", () -> plot_profiles(dir, p, u, t, formulation)),
+                      ("roughness", () -> rough === nothing || plot_roughness(dir, rough)))
         try
             f()
         catch err
