@@ -77,10 +77,16 @@ every chunk, each a `NamedTuple` of `Float64`s and counts —
 `ops` carries the prolongation order, which must be `q + 2`. `perturb(U)` may
 modify the initial data on the field set before the run starts; `observer(p, t,
 u[, row])` is called after every row.
+
+`coarsen_at` lists times (added 2026-10-11, for the puncture, whose horizon
+starts at `M/2` and grows to about `M`): at the end of the first chunk that
+reaches each, the finest level is coarsened away (TreeAMR's `regrid!`, the
+data restricted onto the parents), the problem rebuilt, and `dt` follows the
+new finest spacing. The record row after that chunk is already on the new mesh.
 """
 function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
                  chunk=case.chunk, cfl=T(2) / T(5), backend=CPU(), observer=nothing,
-                 perturb=nothing, simd_width=nothing) where {T}
+                 perturb=nothing, simd_width=nothing, coarsen_at=()) where {T}
     t0_wall = time()
     t_end, chunk, cfl = T(t_end), T(chunk), T(cfl)
     t_end > 0 || throw(ArgumentError("t_end must be positive, got $t_end."))
@@ -158,6 +164,11 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
     end
 
     record!(zero(T), zero(T), 0)
+    drops = sort!(T[T(t) for t in coarsen_at])
+    all(t -> 0 < t, drops) || throw(ArgumentError(
+        "coarsen_at lists the positive times at which the finest level goes, got " *
+        "$(collect(coarsen_at))"))
+    next_coarsen = 1
     nchunks = chunk_count(t_end, chunk)
     dt_max = bssn_dt(p; cfl=cfl)
     integ_prev = nothing
@@ -177,6 +188,14 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
         end
         u = integ.u
         nsteps += steps
+        # one level per listed time this chunk reached
+        while next_coarsen ≤ length(drops) && stop ≥ drops[next_coarsen] * (1 - eps(T))
+            next_coarsen += 1
+            U, schedule, u = coarsen_finest!(forest, U, schedule, u, case, ops, stop)
+            p = BSSNProblem(U, schedule, case; q=q, simd_width=simd_width)
+            dt_max = bssn_dt(p; cfl=cfl)
+            integ_prev = nothing
+        end
         row = record!(stop, dt, steps)
         row.finite || break
     end
@@ -186,3 +205,20 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
 end
 
 evolve!(case::BSSNCase{T}; kwargs...) where {T} = evolve!(T, case; kwargs...)
+
+# Coarsen every leaf of the finest level onto its parent, moving the state
+# with it: the state is scattered into `U` first, `regrid!` restricts it, and
+# the schedule and the state vector are rebuilt for the new mesh.
+function coarsen_finest!(forest, U, schedule, u, case, ops, t)
+    lmax = maximum(level, forest.leaves)
+    lmax > 0 || throw(ArgumentError(
+        "coarsen_at asks for the finest level to go, but the forest has only its roots"))
+    scatter!(U, u)
+    flags = flag_blocks((b, k) -> level(k) == lmax ? Coarsen : Keep, forest)
+    regrid!(forest, U => schedule; flags=flags, boundary=dirichlet(case, t)) || error(
+        "internal error: coarsening level $lmax left the mesh as it was")
+    schedule = GhostSchedule(U, ops)
+    u = statevector(U)
+    gather!(u, U)
+    return U, schedule, u
+end

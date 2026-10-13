@@ -252,6 +252,18 @@ on, are the gauge above. All off is `ks-mclachlan.par`'s own (added 2026-10-10
 to locate the growing mode): `∂ₜα = −fαⁿA`, `∂ₜA = dotK − α_driver A`,
 `∂ₜβ^i = C B^i`, `∂ₜB^i = dotΓ̃^i − η B^i`, under which Kerr-Schild is not
 stationary.
+
+`evolve_A = false` and `evolve_B = false` (added 2026-10-11) replace the `A`
+and `B^i` equations by the gauge of Hilditch et al. (arXiv:1212.2901, eqs.
+11–12) with a source frozen at `t = 0`. The slots then hold the sources
+`a = A₀ − K` and `b^i = B₀^i − Γ̃^i + (η/C) β^i` of the background, which do not
+evolve:
+
+    ∂ₜα   = −f αⁿ (K + a) + aL β·∂α
+    ∂ₜβ^i = C (Γ̃^i + b^i) − η β^i + aS β·∂β^i
+
+This is the default gauge integrated once, at `α_driver = 0` (`CODE.md`, "The
+gauge, derived"). `α_driver` and `fix` act only on an evolved `A` or `B`.
 """
 struct BSSNGauge{T}
     f::T
@@ -262,16 +274,20 @@ struct BSSNGauge{T}
     advect_lapse::T              # McLachlan's advectLapse, 0 or 1
     advect_shift::T              # advectShift, 0 or 1
     fix::T                       # fixAdvectionTerms, 0 or 1
+    evolve_A::T                  # evolveA, 0 or 1; 0: the slot is the frozen source a
+    evolve_B::T                  # evolveB, 0 or 1; 0: the slots are the frozen source b^i
 end
 
 function BSSNGauge{T}(; f=2, n::Integer=1, α_driver=1, C=3 // 4, η=1,
-                      advect_lapse=true, advect_shift=true, fix=true) where {T}
+                      advect_lapse=true, advect_shift=true, fix=true, evolve_A=true,
+                      evolve_B=true) where {T}
     T(f) > 0 || throw(ArgumentError("the lapse coefficient f must be positive, got $f"))
     n ≥ 0 || throw(ArgumentError("the lapse power n must be non-negative, got $n"))
     T(C) > 0 || throw(ArgumentError("the shift coefficient C must be positive, got $C"))
     b(x) = x ? one(T) : zero(T)
     return BSSNGauge{T}(T(f), Int(n), T(α_driver), T(C), T(η), b(Bool(advect_lapse)),
-                        b(Bool(advect_shift)), b(Bool(fix)))
+                        b(Bool(advect_shift)), b(Bool(fix)), b(Bool(evolve_A)),
+                        b(Bool(evolve_B)))
 end
 
 BSSNGauge(; kwargs...) = BSSNGauge{Float64}(; kwargs...)
@@ -279,33 +295,41 @@ BSSNGauge(; kwargs...) = BSSNGauge{Float64}(; kwargs...)
 # The gauge in another number type, for the lanes (a `Vec` coefficient).
 @inline _gauge_in(::Type{V}, g::BSSNGauge) where {V} =
     BSSNGauge{V}(V(g.f), g.n, V(g.α_driver), V(g.C), V(g.η), V(g.advect_lapse),
-                 V(g.advect_shift), V(g.fix))
+                 V(g.advect_shift), V(g.fix), V(g.evolve_A), V(g.evolve_B))
 
 """
     gauge_rhs(gauge, u, adv, dotK, dotXt) -> (rhs_α, rhs_A, rhs_β, rhs_B)
 
 The gauge's right-hand side, McLachlan's `ML_BSSN` with the switches of
-[`BSSNGauge`](@ref) (`aL = advect_lapse`, `aS = advect_shift`, `x = fix`, each
-0 or 1): `dotK` and `dotXt` are `∂ₜK` (Z4c: `∂ₜK̂`) and `∂ₜΓ̃^i` without
-advection, and `adv` the advection of every variable.
+[`BSSNGauge`](@ref) (`aL = advect_lapse`, `aS = advect_shift`, `x = fix`,
+`eA = evolve_A`, `eB = evolve_B`, each 0 or 1): `dotK` and `dotXt` are `∂ₜK`
+(Z4c: `∂ₜK̂`) and `∂ₜΓ̃^i` without advection, and `adv` the advection of every
+variable.
 
-    ∂ₜα   = −f αⁿ A + aL Adv[α]
-    ∂ₜA   = dotK + x Adv[K] − α_driver (A − x aL Adv[α]/(f αⁿ)) + (1 − x) aL Adv[A]
-    ∂ₜβ^i = C B^i + aS Adv[β^i]
-    ∂ₜB^i = dotΓ̃^i + x Adv[Γ̃^i] − η (B^i + x aS Adv[β^i]/C) + (1 − x) aS Adv[B^i]
+    ∂ₜα   = −f αⁿ (A + (1 − eA) K) + aL Adv[α]
+    ∂ₜA   = eA (dotK + x Adv[K] − α_driver (A − x aL Adv[α]/(f αⁿ)) + (1 − x) aL Adv[A])
+    ∂ₜβ^i = C (B^i + (1 − eB) Γ̃^i) − (1 − eB) η β^i + aS Adv[β^i]
+    ∂ₜB^i = eB (dotΓ̃^i + x Adv[Γ̃^i] − η (B^i + x aS Adv[β^i]/C) + (1 − x) aS Adv[B^i])
 """
 @inline function gauge_rhs(gauge::BSSNGauge, u, adv, dotK, dotXt)
     aL, aS, x = gauge.advect_lapse, gauge.advect_shift, gauge.fix
+    eA, eB = gauge.evolve_A, gauge.evolve_B
     α = u[IALPHA]
     A = u[IA]
     fαn = gauge.f * _ipow(α, gauge.n)
-    rhs_α = -fαn * A + aL * adv[IALPHA]
-    rhs_A = dotK + x * adv[ITRK] - gauge.α_driver * (A - x * aL * adv[IALPHA] / fαn) +
-            (1 - x) * aL * adv[IA]
-    rhs_β = @t3 a gauge.C * u[OB + a] + aS * adv[OBETA + a]
-    rhs_B = @t3 a (dotXt[a] + x * adv[OXT + a] -
-                   gauge.η * (u[OB + a] + x * aS * adv[OBETA + a] / gauge.C) +
-                   (1 - x) * aS * adv[OB + a])
+    rhs_α = -fαn * (A + (1 - eA) * u[ITRK]) + aL * adv[IALPHA]
+    # A frozen source's right-hand side is zero, and exactly so: a branch on the
+    # switch, uniform over the lanes, not `0 ×` an expression that may not be
+    # finite (`α_min = 0` lets `f αⁿ` vanish).
+    rhs_A = _anynonzero(eA) ?
+            dotK + x * adv[ITRK] - gauge.α_driver * (A - x * aL * adv[IALPHA] / fαn) +
+            (1 - x) * aL * adv[IA] : zero(A)
+    rhs_β = @t3 a (gauge.C * (u[OB + a] + (1 - eB) * u[OXT + a]) -
+                   (1 - eB) * gauge.η * u[OBETA + a] + aS * adv[OBETA + a])
+    rhs_B = _anynonzero(eB) ?
+            (@t3 a (dotXt[a] + x * adv[OXT + a] -
+                    gauge.η * (u[OB + a] + x * aS * adv[OBETA + a] / gauge.C) +
+                    (1 - x) * aS * adv[OB + a])) : (zero(A), zero(A), zero(A))
     return rhs_α, rhs_A, rhs_β, rhs_B
 end
 
@@ -697,7 +721,9 @@ computed analytically rather than by finite differences, and with `A` and
     B^i = (∂ₜβ^i − β·∂β^i) / C
 
 — which is what makes a stationary metric stationary under
-[`BSSNGauge`](@ref).
+[`BSSNGauge`](@ref). Without the `A` or the `B` equation (`evolve_A`,
+`evolve_B`) the slot holds the frozen source instead: `a = A − K` and
+`b^i = B^i − Γ̃^i + (η/C) β^i`.
 
 The lapse and shift are those of the 4-metric, from its inverse:
 `α = 1/√(−g^{tt})`, `β^i = −g^{ti}/g^{tt}`, and their derivatives from
@@ -747,6 +773,11 @@ The lapse and shift are those of the 4-metric, from its inverse:
     A = (gauge.advect_lapse * sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
     B = SVector{3,T}((dβ[i, 1] - gauge.advect_shift * sum(β[k] * dβ[i, k + 1] for k in 1:3)) /
                      gauge.C
+                     for i in 1:3)
+    # Without the A and B equations, the slots are the frozen sources
+    # a = A − K and b^i = B^i − Γ̃^i + (η/C) β^i (`BSSNGauge`).
+    A -= (1 - gauge.evolve_A) * trK
+    B = SVector{3,T}(B[i] - (1 - gauge.evolve_B) * (Xt[i] - gauge.η * β[i] / gauge.C)
                      for i in 1:3)
 
     p6(M) = (M[1, 1], M[1, 2], M[1, 3], M[2, 2], M[2, 3], M[3, 3])

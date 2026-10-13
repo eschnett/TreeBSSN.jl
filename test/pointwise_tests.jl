@@ -172,8 +172,8 @@ end
 
 const Z4C = Z4c()
 
-function exact_derivatives_z4c(bg, t, x; z4c=Z4C)
-    F(y) = exact_state(z4c, bg, GAUGE, t, y)
+function exact_derivatives_z4c(bg, t, x; z4c=Z4C, gauge=GAUGE)
+    F(y) = exact_state(z4c, bg, gauge, t, y)
     u = F(x)
     N = length(u)
     J = ForwardDiff.jacobian(F, x)
@@ -294,4 +294,107 @@ end
         @test SVector(rhs[OB + 1], rhs[OB + 2], rhs[OB + 3]) ≈
               -SVector(adv[OXT + 1], adv[OXT + 2], adv[OXT + 3]) rtol = 1e-12
     end
+end
+
+# --- the gauge, derived (`CODE.md`, "The gauge, derived") --------------------------
+#
+# The A and B equations are the time derivative of Hilditch et al.'s gauge:
+# they conserve 𝒞_A = A − K (up to the friction α_driver ∂ₜα/(fαⁿ)) and
+# 𝒞_B = B − Γ̃ + (η/C)β exactly, on any state. The frozen-source gauge is that
+# gauge integrated once, with the source written into the slots.
+
+# A random state near flat space, with its derivatives and advection.
+function random_point(rng, N)
+    flat = SVector{N}(v in (OGT + 1, OGT + 4, OGT + 6, IALPHA) ? 1.0 : 0.0 for v in 1:N)
+    u = flat + SVector{N}(0.1 .* randn(rng, N))
+    d1 = ntuple(_ -> SVector{N}(0.1 .* randn(rng, N)), 3)
+    d2 = ntuple(_ -> SVector{N}(0.1 .* randn(rng, N)), 6)
+    adv = SVector{N}(0.1 .* randn(rng, N))
+    return u, d1, d2, adv
+end
+
+const FORMS = ((BSSN(), NV), (Z4C, NV + 1))
+
+@testset "The A and B equations conserve 𝒞_A and 𝒞_B on any state" begin
+    rng = Xoshiro(5)
+    g = BSSNGauge(; f=3 // 2, n=2, α_driver=7 // 10, C=4 // 5, η=13 // 10)
+    for (form, N) in FORMS, _ in 1:4
+        u, d1, d2, adv = random_point(rng, N)
+        r = state_rhs_point(form, Float64, u, d1, d2, adv, g)
+        fαn = g.f * u[IALPHA]^g.n
+        # ∂ₜ(A − K) = α_driver ∂ₜα / (f αⁿ)   (Z4c: K̂)
+        @test abs(r[IA] - r[ITRK] - g.α_driver * r[IALPHA] / fαn) < 1e-14
+        # ∂ₜ(B − Γ̃ + (η/C) β) = 0
+        for i in 1:3
+            @test abs(r[OB + i] - r[OXT + i] + g.η / g.C * r[OBETA + i]) < 1e-14
+        end
+    end
+end
+
+@testset "The frozen-source gauge is the A and B gauge integrated, at α_driver = 0" begin
+    rng = Xoshiro(6)
+    gAB = BSSNGauge(; f=3 // 2, n=2, α_driver=0, C=4 // 5, η=13 // 10)
+    g0 = BSSNGauge(; f=3 // 2, n=2, α_driver=0, C=4 // 5, η=13 // 10, evolve_A=false,
+                   evolve_B=false)
+    for (form, N) in FORMS, _ in 1:4
+        u, d1, d2, adv = random_point(rng, N)
+        # the same state with the slots holding 𝒞_A and 𝒞_B instead of A and B
+        w = setindex(u, u[IA] - u[ITRK], IA)
+        for i in 1:3
+            w = setindex(w, u[OB + i] - u[OXT + i] + gAB.η / gAB.C * u[OBETA + i], OB + i)
+        end
+        rAB = state_rhs_point(form, Float64, u, d1, d2, adv, gAB)
+        r0 = state_rhs_point(form, Float64, w, d1, d2, adv, g0)
+        others = [v for v in 1:N if v != IA && !(OB < v ≤ OB + 3)]
+        @test r0[others] ≈ rAB[others] rtol = 1e-14 atol = 1e-15
+        @test r0[IA] === 0.0 && all(r0[(OB + 1):(OB + 3)] .=== 0.0)
+    end
+end
+
+@testset "Stationary Kerr-Schild is a fixed point of the frozen-source gauge" begin
+    g0 = BSSNGauge(; evolve_A=false, evolve_B=false)
+    for bg in (KerrSchild(1.0, 0.6), SmoothedKerrSchild(1.0, 0.8; ε=1.0),
+               SmoothedKerrSchild(1.0, 0.0; ε=0.5))
+        for x in (SVector(3.0, 1.0, 2.0), SVector(0.7, 0.9, 1.3), SVector(10.0, -3.0, 0.5))
+            for (form, ex) in ((BSSN(), exact_derivatives), (Z4C, exact_derivatives_z4c))
+                u, d1, d2, adv = ex(bg, 0.0, x; gauge=g0)
+                # the sources a = A − K and b = B − Γ̃ + (η/C)β are not zero
+                @test abs(u[IA]) > 1e-4 && maximum(abs, u[(OB + 1):(OB + 3)]) > 1e-4
+                uAB = exact_state(form, bg, GAUGE, 0.0, x)
+                @test u[IA] ≈ uAB[IA] - uAB[ITRK] rtol = 1e-14
+                rhs = state_rhs_point(form, Float64, u, d1, d2, adv, g0)
+                @test maximum(abs, rhs) < 1e-14 * max(1, maximum(abs, u))
+            end
+        end
+    end
+end
+
+# --- the puncture -----------------------------------------------------------------
+
+@testset "Puncture data satisfy the constraints, and are finite at the puncture" begin
+    bg = PunctureData(1.0)
+    for x in (SVector(0.3, 0.1, -0.2), SVector(0.5, 0.0, 0.0), SVector(2.0, 1.0, 3.0))
+        for (form, ex) in ((BSSN(), exact_derivatives), (Z4C, exact_derivatives_z4c))
+            u, d1, d2, adv = ex(bg, 0.0, x)
+            c = state_constraints_point(form, Float64, u, d1, d2)
+            @test abs(c.H) < 1e-12 && maximum(abs, c.M) < 1e-12 &&
+                  maximum(abs, c.cXt) < 1e-14
+            # Hilditch et al.'s gauge starts at rest: K = 0, β = 0, Γ̃ = 0
+            g = BSSNGauge(; C=1, η=2, evolve_A=false, evolve_B=false)
+            rhs = state_rhs_point(form, Float64, u, d1, d2, adv, g)
+            @test rhs[IALPHA] == 0 && all(iszero, rhs[(OBETA + 1):(OBETA + 3)])
+            @test u[IA] == 0 && all(iszero, u[(OB + 1):(OB + 3)])
+        end
+    end
+    # ψ = 2 at r = M/2: χ = 1/16, φ = ln 2, and the pre-collapsed lapse 1/4
+    x = SVector(0.3, 0.4, 0.0)
+    @test exact_state(Z4C, bg, GAUGE, 0.0, x)[1] ≈ 1 / 16
+    @test exact_state(BSSN(), bg, GAUGE, 0.0, x)[1] ≈ log(2)
+    @test exact_state(Z4C, bg, GAUGE, 0.0, x)[IALPHA] ≈ 1 / 4
+    @test exact_state(BSSN(), PunctureData(1.0; precollapsed=false), GAUGE, 0.0, x)[IALPHA] == 1
+    # at the puncture χ and α vanish, and BSSN's φ is held finite
+    u0 = exact_state(Z4C, bg, GAUGE, 0.0, SVector(0.0, 0.0, 0.0))
+    @test u0[1] == 0 && u0[IALPHA] == 0
+    @test isfinite(exact_state(BSSN(), bg, GAUGE, 0.0, SVector(0.0, 0.0, 0.0))[1])
+    @test horizon_seed_radius(bg, 1.0, 0.0) == 0.5
 end

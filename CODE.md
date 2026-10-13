@@ -4,8 +4,10 @@
 
 - [What this is](#what-this-is)
 - [The equations](#the-equations)
+- [The gauge, derived](#the-gauge-derived)
 - [Z4c](#z4c)
 - [The smoothed hole](#the-smoothed-hole)
+- [The puncture](#the-puncture)
 - [Discretization](#discretization)
 - [The limiter and the caps](#the-limiter-and-the-caps)
 - [Boundaries and symmetries](#boundaries-and-symmetries)
@@ -94,6 +96,164 @@ Stationarity holds in the continuum and outside the smoothed region only.
 
 `H` is the ADM Hamiltonian constraint `R + K² − K_ijK^ij`, the same functional
 TreeGH's ADM monitor computes.
+
+## The gauge, derived
+
+Derived from scratch on 2026-10-11, because the literature on `A` and `B` is
+thin and each code has its own variant. With `∂₀ = ∂ₜ − β^k∂_k`, the
+gauge of Hilditch et al. (arXiv:1212.2901, eqs. 11–12) is
+
+    ∂₀α   = −f αⁿ K            (f αⁿ = μ_L α²; Z4c: K → K̂)
+    ∂₀β^i = C Γ̃^i − η β^i      (C = μ_S)
+
+It is the standard moving-puncture gauge, and it drives `K → 0` and
+`Γ̃ → (η/C)β`, which is why it suits punctures and does not keep Kerr-Schild
+stationary.
+
+**The paper's gauge as two algebraic conditions.** `A` and `B` are defined
+as the lapse's and the shift's normalized time derivatives:
+
+    ∂ₜα   = −f αⁿ A + β·∂α     ⇔  A   ≡ −∂₀α / (f αⁿ)
+    ∂ₜβ^i =  C B^i  + β·∂β^i   ⇔  B^i ≡  ∂₀β^i / C
+
+These are definitions, not gauge conditions. The paper's gauge is then
+
+    𝒞_A   ≡ A − K                  = 0
+    𝒞_B^i ≡ B^i − Γ̃^i + (η/C) β^i  = 0
+
+**Differentiate in time.** Instead of imposing `𝒞 = 0`, `A` and `B` are
+evolved so that `𝒞` is constant. Four choices come up:
+
+- **(a) Which derivative.** It must be `∂ₜ`: Kerr-Schild has `∂ₜK = 0` but
+  `∂₀K = −β·∂K ≠ 0`. `∂₀𝒞_A = 0` is McLachlan's `fixAdvectionTerms = 0`, under
+  which Kerr-Schild drifts from the first step.
+- **(b) Which form of the lapse condition.** The paper's equation is
+  `f αⁿ 𝒞_A = 0`, not `𝒞_A = 0`, and the two differentiate differently:
+
+      (b1)  ∂ₜ𝒞_A = 0         ⇒  ∂ₜA = ∂ₜK
+      (b2)  ∂ₜ(f αⁿ 𝒞_A) = 0  ⇒  ∂ₜA = ∂ₜK + n (K − A) ∂ₜα / α
+
+  (b2) is the paper's equation differentiated literally. Both keep
+  Kerr-Schild stationary. The shift has no such choice while `C` is a
+  constant; it would if `μ_S` carried a power of `α`.
+- **(c) Damping.** A term `−κ𝒞` relaxes the system back to the paper's
+  gauge, so Kerr-Schild is no longer stationary. A friction term
+  proportional to `∂ₜα` or `∂ₜβ` vanishes on every stationary solution:
+
+      ∂ₜA   = (b1 or b2) + λ ∂ₜα / (f αⁿ)
+      ∂ₜB^i = ∂ₜΓ̃^i − (η/C) ∂ₜβ^i
+
+  The shift's friction comes free: it is the paper's own `−ηβ`,
+  differentiated. The paper's lapse has no damping term, so `λ` is an
+  addition (McLachlan's `α_driver`).
+- **(d) The initial data** are the definitions' values,
+  `A₀ = −∂₀α/(f αⁿ)` and `B₀ = ∂₀β/C`; for Kerr-Schild `β·∂α/(f αⁿ)` and
+  `−β·∂β/C` (`bssn_from_metric`).
+
+**What `gauge_rhs` implements.** With `∂ₜK = dotK + β·∂K`,
+`∂ₜΓ̃ = dotΓ̃ + β·∂Γ̃`, and the definitions turning `A − β·∂α/(f αⁿ)` into
+`−∂ₜα/(f αⁿ)`, the default gauge (`evolve_A = evolve_B = true`, all
+advection switches on) is exactly
+
+    ∂ₜA   = ∂ₜK   + α_driver ∂ₜα / (f αⁿ)      (b1), λ = α_driver
+    ∂ₜB^i = ∂ₜΓ̃^i − (η/C) ∂ₜβ^i
+
+It is a correct member of the family: (b1), not the literal (b2), with a
+lapse friction the paper does not have.
+
+**Differentiating is a hidden source term.** The differentiated system
+conserves `𝒞`, so integrating once gives back the paper's gauge plus `𝒞`'s
+initial value:
+
+    (b1):  ∂₀α   = −f αⁿ (K + 𝒞_A(0, x))   [ − λ α ln(α/α₀) for n = 1 ]
+    (b2):  ∂₀α   = −f αⁿ K + (f αⁿ 𝒞_A)(0, x)
+           ∂₀β^i = C Γ̃^i − η β^i + C 𝒞_B^i(0, x)
+
+For Kerr-Schild `𝒞(0) ≠ 0`, for example `𝒞_A(0) = β·∂α/(f αⁿ) − K`. So
+"driving `K̇ → 0`" is, in the continuum, the paper's gauge with a Kerr-Schild
+source term, stored in the initial `A` and `B` rather than written down.
+(b1)'s lapse source scales with `αⁿ` and vanishes where the lapse collapses;
+(b2)'s does not.
+
+On the grid `𝒞` is not exactly conserved:
+- `A` and `K` are dissipated separately; the `A` equation reads `K`'s
+  right-hand side without `K`'s Kreiss–Oliger term;
+- the limiter clamps `α`, `K`, `A`, `Γ̃` and `B` independently.
+
+So the effective source drifts, most where the lapse floor acts. Reading
+`K`'s full right-hand side would remove the first cause, not the second.
+
+**The explicit form** (`evolve_A = evolve_B = false`, added 2026-10-11) is
+the paper's gauge with the source written down. The `A` and `B` slots then
+hold the frozen sources `a ≡ 𝒞_A(0, x)` and `b^i ≡ 𝒞_B^i(0, x)`, evaluated
+analytically from the background (`bssn_from_metric`, and so also in the
+Dirichlet ghosts):
+
+    ∂ₜα   = −f αⁿ (K + a) + β·∂α                ∂ₜa   = 0
+    ∂ₜβ^i = C (Γ̃^i + b^i) − η β^i + β·∂β^i      ∂ₜb^i = 0
+
+The frozen slots take no dissipation, and the limiter leaves them alone
+unless `A_max` or `B_max` is finite, so they stay exactly as they started.
+- In the continuum this is the default gauge with `α_driver = 0`: form (b1).
+- The sources are frozen at `t = 0`, which is right for a stationary
+  background only.
+- `α_driver` and `fix` act on the `A` and `B` equations and are ignored
+  where those are not evolved; `advect_lapse` and `advect_shift` still
+  apply, to the gauge and to the sources alike.
+
+**Measured** (2026-10-11, BSSN): a small hole, `a = 0.8`, on `[0, 16]³`, with
+cubes of radii 8/4/2 and `h = 1/16`, to `t = 12`. Explicit form against the
+default gauge at `α_driver = 0`, its continuum twin:
+
+| `t = 12` | explicit | `A`, `B` evolved |
+|---|---|---|
+| `H` in [2.25, 3) | 2.89e-4 | 2.88e-4 |
+| `M` in [2.25, 3) | 3.20e-4 | 3.18e-4 |
+| `H` in [3, 5) | 1.50e-4 | 1.49e-4 |
+| `M` in [1.34, 1.79) | 1.03e-3 | 4.42e-3 |
+| `H` over `r > r₊/2`, L2 / L∞ | 5.6e-2 / 92 | 3.8e-3 / 3.3 |
+| `max\|K\|` | 13.6 | 9.7 |
+| caps per chunk | 822 | 3520 |
+| `M_irr` − Kerr, `J − Ma` | −1.21e-4, +1.20e-4 | −1.17e-4, +1.20e-4 |
+
+- **Outside the horizon the two agree to two or three digits,** at `t = 4`
+  as at `t = 12`, as the derivation predicts.
+- **Inside they differ.** That is where the hidden source drifts.
+- **The explicit form's overall `H` is flat from `t = 2`,** at L2 5.6e-2 and
+  L∞ 92. It is the ring `x² + y² = a², z = 0`, at distance `a = 0.8` from the
+  center, exactly the mask's edge `r₊/2 = 0.8`. At `t = 3`, L∞ of `H`
+  (`ring_check.jl`, a scratch script, not kept):
+
+  | `t = 3` | frozen | `A`, `B` evolved | frozen, source dissipated |
+  |---|---|---|---|
+  | within `4h` of the ring (349 points) | 81 | 9.6 | 9.6 |
+  | the rest of `r < ε` | 0.83 | 1.99 | 1.99 |
+  | vacuum, `r ≥ ε` | 0.22 | 0.60 | 0.60 |
+
+  Both start at 291 on the ring at `t = 0`, from the data's kink. Every one
+  of the eight largest `|H|` is at `z = 0`, within a quarter cell of the ring.
+- **The sources are discontinuous on the ring,** not just kinked. `K`, `A₀`
+  and `B₀` contain first derivatives of data that are only Lipschitz there.
+  At `ϖ − a = ∓10⁻⁶`, `z = 0`, on the diagonal:
+  - `α` is continuous at 0.3468;
+  - `K` jumps from 12.06 to 12.78;
+  - `a` jumps from −12.06 to −12.41;
+  - each component of `b` jumps by about 4.6.
+
+  A frozen source keeps forcing `∂ₜα` and `∂ₜβ` with that jump.
+- **Dissipating the source is the whole discrete difference.** With
+  Kreiss–Oliger allowed on the source slots, the explicit form gives the
+  `A`, `B` gauge's numbers to every printed digit. The operator is linear,
+  so `∂ₜ(A − K) = Q(A) − Q(K) = Q(A − K)`: at `α_driver = 0` the `A`, `B`
+  gauge is the explicit form with a source dissipated as `∂ₜa = Q(a)`, up to
+  the limiter.
+- **Outside the ring the frozen source is better,** by 2–3× in the smoothed
+  shell and in the vacuum at `t = 3`.
+
+  So the explicit form needs a source smooth in its own right, by one of:
+  - smoothing it once at `t = 0`;
+  - tapering it to zero inside the horizon;
+  - data without the kink.
 
 ## Z4c
 
@@ -193,6 +353,70 @@ derivatives from automatic differentiation:
   kept for comparability. A smoother one would need a polynomial in `r⁴`
   or a different radius.
 
+## The puncture
+
+Added 2026-10-11, after Kerr-Schild's growing mode and its gauge source
+(above), to see moving punctures as they are used: a single non-spinning
+puncture, Hilditch et al.'s gauge, no `A` or `B`.
+
+**The data** (`PunctureData`, `puncture_case`) are Brill–Lindquist:
+- `γ_ij = ψ⁴δ_ij` with `ψ = 1 + M/(2r)`, and `K_ij = 0`, `β = 0`;
+- the pre-collapsed lapse `α = ψ⁻²` (Brügmann et al. 2008);
+- the horizon at `r = M/2`, with `M_irr = M`.
+
+They are written into the state directly:
+- Z4c's `χ = (2r/(2r + M))⁴` and `α` are finite at the origin, where both
+  vanish. So the puncture sits on a vertex of the octant's grid, held by the
+  floors `χ_min = 10⁻¹⁰` and `α_min = 10⁻⁸`.
+- BSSN's `φ = ln ψ` is infinite there, and is written as
+  `−ln(max(χ, 10⁻¹⁰))/4`.
+- The `A` and `B` slots are zero: as frozen sources this is the paper's gauge
+  without a source, and as `A`, `B` it satisfies `𝒞 = 0`.
+
+**The gauge** is Hilditch et al.'s eqs. (11)–(12) with their `μ_L = 2/α`,
+`μ_S = 1/α²`, `η = 2/M`: `f = 2`, `n = 1`, `C = 1`, `η = 2/M`,
+`evolve_A = evolve_B = false`. Nothing divides by the lapse.
+
+**The mesh.** The horizon starts at `M/2` and moves out to about `M` as the
+slice becomes a trumpet. So the run starts with one or two levels more than
+it ends with, and `evolve!`'s `coarsen_at` drops the finest level at the
+given times. TreeAMR's `regrid!` restricts the data onto the parents, and
+`dt` doubles with the finest spacing.
+
+**The outer boundary** holds the initial data, which the gauge does not keep.
+For a boundary at `L` the gauge's drift arrives after about `L/√2`.
+
+**Measured** (2026-10-11, Symmetry job 572887, one H200, 21 min to `t = 100`).
+The run: Z4c with `κ₁ = 0.02`, the reflecting octant `[0, 128]³`, `N = 32`, and
+cubes of radii 64…1/2 with 64 cells per radius, so `h = 1/128` on `[0, 1/2]`.
+The finest level went at `t = 5`, the next at `t = 20`, leaving `h = 1/32` on
+`[0, 2]`.
+
+- **The horizon grows** from `r = 0.50`:
+
+  | `t` | 2 | 5 | 10 | 20 | 50 | 100 |
+  |---|---|---|---|---|---|---|
+  | `r` | 0.63 | 0.87 | 1.11 | 1.095 | 1.18 | 1.23 |
+
+  So both level drops came with it well outside the coarsened cube. It still
+  creeps outward at `t = 100`.
+- **`M_irr − M`:**
+  - within `4·10⁻⁸` to `t = 20`;
+  - then a steady drift, `−1.2·10⁻⁶` at `t = 40` and `−7.7·10⁻⁶` at
+    `t = 100`.
+- **The slice becomes a trumpet.** At `t = 100` along the `x` axis, `α` and
+  `χ` rise from zero at the puncture, `α` linearly and `χ` like `r²`. `βˣ`
+  peaks at 0.21 near `r = 1`. `α_min` settles at `6·10⁻³`, and the caps stop
+  acting after `t = 10`.
+- **The constraints near the hole are stationary from `t ≈ 25`.** `H` (L2) is
+  `1.4·10⁻⁶` in `[1, 1.5)`, `9·10⁻⁷` in `[1.5, 2.25)` and `2.2·10⁻⁷` in
+  `[2.25, 3)`, unchanged to two digits to `t = 100`. **There is no growing
+  mode.**
+- **Only `[8, ∞)` grows:** `5·10⁻⁸` at `t = 25`, `10⁻⁶` at `t = 60`,
+  `2.8·10⁻⁶` at `t = 100`. That is the outgoing gauge pulse crossing the
+  refinement boundaries (16, 32, 64) and meeting the Dirichlet face at 128.
+  It is what makes the overall `H` rise.
+
 ## Discretization
 
 - **Derivatives.** Centered order `q` (default 4) for every derivative but
@@ -275,6 +499,17 @@ The mask is `ExcludedSphere(center, r₊/2)` for a hole (`hole_case`'s
 TreeGH's norms leave out its layer and core, which are larger; a comparison
 should read both codes' norms over a common shell (`level_constraint_norms`,
 `masked_norms` with a mask of the caller's).
+
+**SimWatch's thumbnails** (`hole_runs.jl`, `test/simwatch_plots.jl`, added
+2026-10-11). Each is a 400×300 PNG on a dark background in `<out>/plots/`,
+written by way of a rename and listed under `[[images]]`:
+- the horizon's coordinate radius and `M_irr − M`;
+- `H` per shell;
+- `α`, `χ` and `βˣ` along the `x` axis.
+
+CairoMakie comes from the stacked environment `test/plots`, so the test
+suite does not load it. A figure that fails is warned about and never stops
+the run.
 
 ## Measured results
 

@@ -187,7 +187,7 @@ function find_bssn_horizon(p::BSSNProblem{T,G,q}, u, t; N::Integer=16, r_seed=no
     else
         M, a = tofloat64(case.mass), tofloat64(case.spin)
         r0 = r_seed !== nothing ? Float64(r_seed) :
-             M > 0 ? (horizon_radius(M, a) + sqrt(horizon_radius(M, a)^2 + a^2)) / 2 : 0.0
+             M > 0 ? Float64(horizon_seed_radius(case.background, M, a)) : 0.0
         r0 > 0 || throw(ArgumentError(
             "the seed sphere needs a positive radius: pass r_seed, or give the " *
             "case a hole (a positive mass)."))

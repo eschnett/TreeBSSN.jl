@@ -32,7 +32,8 @@ export apply_stencil, apply_mixed_stencil
 
 # Backgrounds, cases and initial data
 export SmoothedKerrSchild, smoothed_radius, horizon_radius, bssn_state, exact_state
-export BSSNCase, minkowski_case, kerr_schild_box_case, hole_case
+export PunctureData, horizon_seed_radius
+export BSSNCase, minkowski_case, kerr_schild_box_case, hole_case, puncture_case
 export bssn_forest, hole_forest, state_callback, fill_exact!, add_noise!
 
 # Boundaries
