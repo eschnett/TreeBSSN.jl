@@ -398,3 +398,21 @@ end
     @test isfinite(exact_state(BSSN(), bg, GAUGE, 0.0, SVector(0.0, 0.0, 0.0))[1])
     @test horizon_seed_radius(bg, 1.0, 0.0) == 0.5
 end
+
+# A GPU kernel evaluates the exact state (initial data, Dirichlet ghosts, the
+# error reference): it must be inferred and must not allocate. A captured
+# variable that is assigned again is boxed and breaks both; that once happened
+# in `bssn_from_metric`, invisibly on the CPU (2026-10-13).
+function exact_state_allocations(f, bg, gauge, x)
+    exact_state(f, bg, gauge, 0.0, x)
+    return @allocated exact_state(f, bg, gauge, 0.0, x)
+end
+
+@testset "The exact state is inferred and does not allocate: $(nameof(typeof(bg)))" for bg in
+        (SmoothedKerrSchild(1.0, 0.8; ε=1.0), PunctureData(1.0))
+    x = SVector(0.3, 0.2, 0.1)
+    for f in (BSSN(), Z4C), g in (GAUGE, BSSNGauge(; evolve_A=false, evolve_B=false))
+        @inferred exact_state(f, bg, g, 0.0, x)
+        @test exact_state_allocations(f, bg, g, x) == 0
+    end
+end

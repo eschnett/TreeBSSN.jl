@@ -770,14 +770,16 @@ The lapse and shift are those of the 4-metric, from its inverse:
                           for j in 1:3, k in 1:3, l in 1:3) for i in 1:3)
 
     fαn = gauge.f * _ipow(α, gauge.n)
-    A = (gauge.advect_lapse * sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
-    B = SVector{3,T}((dβ[i, 1] - gauge.advect_shift * sum(β[k] * dβ[i, k + 1] for k in 1:3)) /
-                     gauge.C
-                     for i in 1:3)
+    A0 = (gauge.advect_lapse * sum(β[k] * dα[k + 1] for k in 1:3) - dα[1]) / fαn
+    B0 = SVector{3,T}((dβ[i, 1] - gauge.advect_shift * sum(β[k] * dβ[i, k + 1] for k in 1:3)) /
+                      gauge.C
+                      for i in 1:3)
     # Without the A and B equations, the slots are the frozen sources
-    # a = A − K and b^i = B^i − Γ̃^i + (η/C) β^i (`BSSNGauge`).
-    A -= (1 - gauge.evolve_A) * trK
-    B = SVector{3,T}(B[i] - (1 - gauge.evolve_B) * (Xt[i] - gauge.η * β[i] / gauge.C)
+    # a = A − K and b^i = B^i − Γ̃^i + (η/C) β^i (`BSSNGauge`). New names, not
+    # reassignments: a variable a generator captures and that is assigned
+    # again is boxed, and its type is lost — which a GPU kernel cannot compile.
+    A = A0 - (1 - gauge.evolve_A) * trK
+    B = SVector{3,T}(B0[i] - (1 - gauge.evolve_B) * (Xt[i] - gauge.η * β[i] / gauge.C)
                      for i in 1:3)
 
     p6(M) = (M[1, 1], M[1, 2], M[1, 3], M[2, 2], M[2, 3], M[3, 3])
