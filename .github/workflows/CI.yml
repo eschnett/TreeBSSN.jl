@@ -18,15 +18,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Copied from TreeGeneralizedHarmonic, which dropped `1.11` from its
-        # matrix for a measurement artefact of its own; the floor in
-        # `Project.toml` is 1.11 (`[sources]`) and is untested here too.
-        version: ["1"]
+        # The floor in `Project.toml` is 1.13, and it is the only version
+        # tested: supporting older ones slows development and is not
+        # useful at the moment (Erik, 2026-10-16).
+        version: ["1.13"]
         os: [ubuntu-latest, macOS-latest]
         # `threads` is a matrix key with one value rather than something
         # the `include:` below adds, and that is load-bearing. An include
         # entry that only *adds* keys merges into every combination it
-        # matches, so spelling the threaded cell as `{version: "1", os:
+        # matches, so spelling the threaded cell as `{version: "1.13", os:
         # ubuntu-latest, threads: 4}` against a two-key matrix silently
         # turned the serial Linux cell into the threaded one instead of
         # adding a fifth job -- which is why the four exact-equality
@@ -35,7 +35,7 @@ jobs:
         # key adds a combination, which is what this spelling buys.
         threads: [1]
         include:
-          - version: "1"
+          - version: "1.13"
             os: ubuntu-latest
             threads: 4
           # Coverage rides exactly one cell, marked here rather than
@@ -46,7 +46,7 @@ jobs:
           # Linux (2026-09-26): instrumented runs compute wrong numbers on
           # GitHub's Linux runners (see the `julia-runtest` step), and the
           # instrumented macOS cell passes.
-          - version: "1"
+          - version: "1.13"
             os: macOS-latest
             threads: 1
             coverage: true
@@ -80,10 +80,10 @@ jobs:
           # EPYC 9V45 always, EPYC 9V74 exactly on the VMs that expose
           # AVX-512 -- and on Julia 1.13.0 and 1.13.1: the same 139
           # pointwise claims fail every time. Not on Zen 3, Zen 4 without
-          # AVX-512 or Intel with it, not on 1.11.9, and fixed in nightly
-          # (1.14.0-DEV.3386: 8 of 8 Zen 4/5 jobs pass). A deterministic
-          # miscompilation, not a faulty machine. Coverage is measured
-          # where it computes the right answer.
+          # AVX-512 or Intel with it, and fixed in nightly (1.14.0-DEV.3386:
+          # 8 of 8 Zen 4/5 jobs pass). A deterministic miscompilation, not
+          # a faulty machine. Coverage is measured where it computes the
+          # right answer.
           coverage: ${{ matrix.coverage == true && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         env:
           # The suite must pass, with identical numbers, threaded as well

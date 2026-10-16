@@ -123,12 +123,14 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
 
 ## Repository facts
 
-- Julia ≥ 1.11. TreeAMR 0.2 (the rotating seam came in 0.1.7; 0.2 moved
-  the checkpoints out into the companion package TreeIOHDF5, which this
-  package will need only once it checkpoints; the HDF5 dependency that
-  loaded TreeAMR's old extension is gone). SpacetimeMetrics,
-  IMEXRungeKutta, ApparentHorizonFinder and KorzynskiSpin come from GitHub
-  `main` through `[sources]`.
+- Julia ≥ 1.13, the only version tested (Erik, 2026-10-16: supporting
+  older versions slows development and is not useful at the moment).
+  TreeAMR 0.2 (the rotating seam came in 0.1.7; 0.2 moved the checkpoints
+  out into the companion package TreeIOHDF5, which this package will need
+  only once it checkpoints; the HDF5 dependency that loaded TreeAMR's old
+  extension is gone). SpacetimeMetrics, IMEXRungeKutta,
+  ApparentHorizonFinder and KorzynskiSpin come from GitHub `main` through
+  `[sources]`.
 - No `Manifest.toml` is tracked.
-- CI is copied from TreeGH: Julia `"1"`, ubuntu and macOS, plus ubuntu at 4
-  threads.
+- CI is copied from TreeGH: Julia `"1.13"`, ubuntu and macOS, plus ubuntu
+  at 4 threads.
