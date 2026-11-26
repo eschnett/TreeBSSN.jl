@@ -153,11 +153,13 @@ end
     bssn_error!(p::BSSNProblem, u, t; mask = case_mask(p.case))
 
 Evaluate the error of `u` against the case's exact state at time `t` into
-`p.diag` (it reads the working array, so it scatters `u` first; no ghosts are
-needed). [`error_norms`](@ref) turns it into numbers.
+`p.diag` (it reads the working array, so it scatters `u` and fills it, which
+gives every copy of a shared point its primary's value and a prescribed wall
+the hook's: TreeAMR 0.3's closed blocks). [`error_norms`](@ref) turns it into
+numbers.
 """
 function bssn_error!(p::BSSNProblem{T}, u, t; mask=case_mask(p.case)) where {T}
-    scatter!(p.U, u)
+    prepare!(p, u, T(t))
     map_blocks!(bssn_error_kernel!, p.U, p.diag.work, p.U.work, p.origins, p.spacings,
                 p.case.formulation, p.case.background, p.case.gauge, T(t), mask, p.valG,
                 p.valN)
@@ -185,7 +187,7 @@ The mask slot is written by [`bssn_constraints!`](@ref).
 """
 counted_volume(p::BSSNProblem{T}; weighting::Symbol=:volume, at_level=nothing) where {T} =
     mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_MASK,
-                   weight=_norm_weight(T, p.U.forest, weighting, at_level))
+                   weight=_norm_weight(T, p.U.forest, weighting, at_level), primaries=true)
 
 """
     masked_norms(p::BSSNProblem, v; weighting = :volume, at_level = nothing,
@@ -200,11 +202,15 @@ function masked_norms(p::BSSNProblem{T}, v::Integer; weighting::Symbol=:volume,
                       volume=counted_volume(p; weighting=weighting,
                                             at_level=at_level)) where {T}
     weight = _norm_weight(T, p.U.forest, weighting, at_level)
-    num = mesh_mapreduce(x -> x * x, +, zero(T), p.diag; vars=v, weight=weight)
+    # Each point once in the sum, at its primary copy (TreeAMR 0.3); the
+    # maximum over every copy, which is the same.
+    num = mesh_mapreduce(x -> x * x, +, zero(T), p.diag; vars=v, weight=weight,
+                         primaries=true)
     linf = at_level === nothing ?
-           mesh_mapreduce(abs, max, zero(T), p.diag; vars=v) :
+           mesh_mapreduce(abs, max, zero(T), p.diag; vars=v, primaries=false) :
            mesh_mapreduce(abs, max, zero(T), p.diag; vars=v,
-                          weight=_norm_weight(T, p.U.forest, :points, at_level))
+                          weight=_norm_weight(T, p.U.forest, :points, at_level),
+                          primaries=false)
     l2 = iszero(volume) ? zero(T) : sqrt(num / volume)
     return (l2=l2, linf=linf)
 end

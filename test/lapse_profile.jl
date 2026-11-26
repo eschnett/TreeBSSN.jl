@@ -48,7 +48,7 @@ function observe(p, t, u, row)
         U = p.U
         A = statearray(u, U)
         pts = Tuple{T,T}[]
-        for b in 1:nleaves(U.forest), i in 1:N
+        for b in 1:nleaves(U.forest), i in 1:(N + 1)
             x = coordinates(U, b, (i, 1, 1) .+ U.G)
             x[2] == 0 && x[3] == 0 || continue
             push!(pts, (x[1], A[i, 1, 1, IALPHA, b]))

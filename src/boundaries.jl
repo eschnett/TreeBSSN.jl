@@ -12,8 +12,14 @@
     dirichlet(case, t) -> CellBoundary or nothing
 
 The physical-boundary hook at time `t`: the background's BSSN state at every
-outward ghost point, or `nothing` when every face is periodic, reflecting or a
-seam. Built at each call with that call's `t`, inside the right-hand side, at a
+outward ghost point, or `nothing` when every face is periodic, reflecting or
+a seam. The outer wall plane is an own point of its blocks (TreeAMR 0.3,
+closed blocks) and is evolved, on both sides of the box (TreeAMR's default
+`wall = :evolved`), as the low wall was before 0.3, where the high one was a
+ghost plane the hook wrote. Prescribing it too (`wall = :prescribed`) gave
+smaller errors on the Kerr-Schild box but a convergence rate of 3.52 against
+the asserted 3.7 at `N = 8, 12, 16`, the exact plane moving the boundary
+layer one point in; evolved, the rate is 3.70 (`HISTORY.md`). Built at each call with that call's `t`, inside the right-hand side, at a
 regrid and at the initial-data cycle.
 """
 function dirichlet(case::BSSNCase{T}, t) where {T}

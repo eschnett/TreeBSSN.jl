@@ -633,8 +633,11 @@ fill_exact!(fs::FieldSet, case::BSSNCase, t) =
     add_noise!(U, rng; amplitude) -> U
 
 Independent uniform noise in `[−amplitude, amplitude]` added to every variable
-at every owned point, drawn on the host in leaf, variable and point order, so
-that the data depend on the seed and the mesh only. On a mirror plane the odd
+at every own point, each a function of the seed, the point's position and the
+variable alone (a hash, as TreeGeneralizedHarmonic's `add_noise!` draws it), so
+that the copies of a point on a block face, an own point of every block holding
+it (TreeAMR 0.3), get one value, and the data depend on the seed and the mesh
+only. On a mirror plane the odd
 variables are set back to zero, and the owned planes of a rotating seam are
 left alone, so that the perturbed data have the symmetry the mesh imposes
 (TreeGeneralizedHarmonic's `add_noise!`).
@@ -645,15 +648,18 @@ function add_noise!(U::FieldSet{T,3}, rng; amplitude) where {T}
     host = hostcopy(U)
     forest = U.forest
     seam = seam_dims(forest)
+    base = rand(rng, UInt64)
     for b in 1:nleaves(forest)
         k = forest.leaves[b]
         lo = block_origin(T, forest, k)
         onseam = ntuple(d -> seam !== nothing && d in seam &&
                              lo[d] == forest.extents[d][1], Val(3))
+        xs = map(I -> coordinates(host, b, Tuple(I) .+ host.G),
+                 CartesianIndices(interiorview(host, b, 1)))
         for v in 1:U.nvars
             w = interiorview(host, b, v)
             for I in CartesianIndices(w)
-                δ = A * T(2 * rand(rng) - 1)
+                δ = A * T(2 * point_draw(base, xs[I], v) - 1)
                 any(d -> onseam[d] && I[d] == 1, 1:3) && continue
                 w[I] += δ
             end
@@ -667,4 +673,17 @@ function add_noise!(U::FieldSet{T,3}, rng; amplitude) where {T}
     end
     host === U || hostcopy!(U, host)
     return U
+end
+
+# A number in `[0, 1)` that is a function of `base`, the position `x` and
+# the variable `v` alone: SplitMix64's finalizer over the positions' bits.
+function point_draw(base::UInt64, x, v::Integer)
+    z = base
+    for c in (map(xd -> reinterpret(UInt64, Float64(xd)), Tuple(x))..., UInt64(v))
+        z = (z ⊻ c) + 0x9e3779b97f4a7c15
+        z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+        z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+        z ⊻= z >> 31
+    end
+    return (z >> 11) * 0x1.0p-53
 end
