@@ -22,11 +22,7 @@ ThreePunctures = "73d066b9-c577-4778-a2c7-94e363ed6862"
 [extensions]
 TreeBSSNThreePuncturesExt = "ThreePunctures"
 
-# TreeAMR 0.3 (M22, closed blocks) is on a branch of the checkout beside
-# this one, not yet released: take it from there, and replace this entry
-# by the release once there is one.
 [sources]
-TreeAMR = {path = "../TreeAMR"}
 ApparentHorizonFinder = {rev = "main", url = "https://github.com/eschnett/ApparentHorizonFinder.jl"}
 IMEXRungeKutta = {rev = "main", url = "https://github.com/eschnett/IMEXRungeKutta.jl"}
 KorzynskiSpin = {rev = "main", url = "https://github.com/eschnett/KorzynskiSpin.jl"}
