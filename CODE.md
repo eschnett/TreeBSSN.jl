@@ -568,7 +568,8 @@ All caps except `α_min` default to `∞`. The limiter adds what it did to two
   and 1.54e-8, 3.45e-9, 1.14e-9 before 0.3) but a rate of 3.52 (3.57
   refined) against the asserted 3.7, the exact plane moving the boundary
   layer one point in; evolved, 3.70 (3.72), where 0.2.12 gave 3.75
-  (3.81).
+  (3.81). The hole tests on the rotating octant pass either way (with
+  TreeAMR's fix that prescribes outer faces only, not the mirror plane).
 - **Copies of a point.** A point on a block face has a copy on every block
   holding it (TreeAMR 0.3); the integrator carries each with its own
   right-hand side, so whatever reads a state reads it settled
