@@ -125,7 +125,9 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
 
 - Julia ≥ 1.13, the only version tested (Erik, 2026-10-16: supporting
   older versions slows development and is not useful at the moment).
-  TreeAMR 0.2 (the rotating seam came in 0.1.7; 0.2 moved the checkpoints
+  TreeAMR 0.3 (closed blocks; until it is released, from the checkout
+  beside this one through a `[sources]` path entry) — before it 0.2
+  (the rotating seam came in 0.1.7; 0.2 moved the checkpoints
   out into the companion package TreeIOHDF5, which this package will need
   only once it checkpoints; the HDF5 dependency that loaded TreeAMR's old
   extension is gone). SpacetimeMetrics, IMEXRungeKutta,

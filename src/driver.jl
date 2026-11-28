@@ -35,13 +35,17 @@ count.
 """
 function state_extrema(p::BSSNProblem{T}, u) where {T}
     big = T(Inf)
-    α_min = mesh_mapreduce(identity, min, big, p.U, u; vars=IALPHA)
+    # Every copy of a shared point (TreeAMR 0.3): an extremum is the same
+    # over the copies as over the primaries, and a non-finite copy is one.
+    α_min = mesh_mapreduce(identity, min, big, p.U, u; vars=IALPHA, primaries=false)
     z4c = p.case.formulation isa Z4c
-    φ_max = z4c ? nothing : mesh_mapreduce(abs, max, zero(T), p.U, u; vars=IPHI)
-    χ_min = z4c ? mesh_mapreduce(identity, min, big, p.U, u; vars=ICHI) : nothing
-    K_max = mesh_mapreduce(abs, max, zero(T), p.U, u; vars=ITRK)
+    φ_max = z4c ? nothing :
+            mesh_mapreduce(abs, max, zero(T), p.U, u; vars=IPHI, primaries=false)
+    χ_min = z4c ? mesh_mapreduce(identity, min, big, p.U, u; vars=ICHI, primaries=false) :
+            nothing
+    K_max = mesh_mapreduce(abs, max, zero(T), p.U, u; vars=ITRK, primaries=false)
     nonfinite = mesh_mapreduce(x -> isfinite(x) ? zero(T) : one(T), +, zero(T), p.U, u;
-                               weight=k -> one(T))
+                               weight=k -> one(T), primaries=false)
     return (; α_min, φ_max, χ_min, K_max, finite=iszero(nonfinite))
 end
 
@@ -266,7 +270,7 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
         for _ in 1:steps
             IRK.step!(integ)
         end
-        u = integ.u
+        u = settle!(p, integ.u, stop)
         nsteps += steps
         # one level per listed time this chunk reached
         while next_coarsen ≤ length(drops) && stop ≥ drops[next_coarsen] * (1 - eps(T))

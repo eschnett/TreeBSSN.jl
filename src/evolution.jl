@@ -49,16 +49,24 @@ const DIAG_TAU = 15           # the refinement indicator
 const DIAG_THETA = 16         # Z4c's Θ (zero for BSSN)
 const NDIAG = 16
 
-# The position of an **owned** point, formed exactly as TreeAMR forms it, so
-# that a mask or an exact solution evaluated here lands on the value
-# `coordinates(fs, b, idx)` gives. Every field set here is vertex-centered.
+# The position of an own point (`1:N+1`), formed exactly as TreeAMR forms it
+# (`nodeposition`), so that a mask or an exact solution evaluated here lands
+# on the value `coordinates(fs, b, idx)` gives, and the copies of a point on
+# a block face (TreeAMR 0.3, closed blocks) sit at one position bit for bit.
+# `origins[b]` is the block's patch low corner and integer corner, from
+# `block_corners`. Every field set here is vertex-centered.
 @inline function point_position(origins, spacings, b::Int, I)
     h = spacings[b]
-    origin = origins[b]
-    off = oftype(h, 1 // 1)
-    return (origin[1] + (I[1] - off) * h, origin[2] + (I[2] - off) * h,
-            origin[3] + (I[3] - off) * h)
+    lo, B = origins[b]
+    return (TreeAMR.nodeposition(lo[1], h, B[1], I[1], 1, nothing),
+            TreeAMR.nodeposition(lo[2], h, B[2], I[2], 1, nothing),
+            TreeAMR.nodeposition(lo[3], h, B[3], I[3], 1, nothing))
 end
+
+# Per block its patch's low corner and its integer corner, what
+# `point_position` takes.
+block_corners(forest, ::Type{T}) where {T} =
+    collect(zip(block_lows(forest, T), block_bases(forest)))
 
 # The working array's strides: `(per axis), per variable, per block`.
 @inline function work_strides(work)
@@ -313,7 +321,7 @@ function BSSNProblem(U::FieldSet{T,3}, schedule, case::BSSNCase{T}; q::Integer,
     diag = FieldSet{T}(U.forest, NDIAG; G=0, centering=U.centering,
                        parity=even_parity(U.forest, NDIAG),
                        rotation=identity_rotation(U.forest, NDIAG), backend=backend)
-    origins = to_backend(backend, block_origins(U.forest, T))
+    origins = to_backend(backend, block_corners(U.forest, T))
     spacings = to_backend(backend, block_spacings(U.forest, T))
     DISS = !iszero(case.ε_KO)
     W = simd_width === nothing ? default_simd_width(T, backend, U.forest.N) :

@@ -12,7 +12,7 @@ thread, padded with empty ranges. `nothing` for a state that is not a CPU
 """
 function state_partition(U::FieldSet{T,D}, u) where {T,D}
     u isa Array || return nothing
-    L = U.forest.N^D * U.nvars
+    L = prod(U.forest.N .+ staggers(U)) * U.nvars
     length(u) == L * nblocks(U) || throw(DimensionMismatch(
         "the state vector has $(length(u)) entries but the field set's blocks " *
         "hold $(L * nblocks(U))."))
@@ -73,12 +73,14 @@ end
 """
     clear_limiter_counts!(p) -> (resets, capped)
 
-The limiter's totals since they were last cleared, summed over the mesh, and the
-two slots zeroed.
+The limiter's totals since they were last cleared, summed over the mesh (each
+point once, at its primary copy), and the two slots zeroed.
 """
 function clear_limiter_counts!(p::BSSNProblem{T}) where {T}
-    r = mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_RESET, weight=k -> one(T))
-    c = mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_CAPPED, weight=k -> one(T))
+    r = mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_RESET, weight=k -> one(T),
+                       primaries=true)
+    c = mesh_mapreduce(identity, +, zero(T), p.diag; vars=DIAG_CAPPED, weight=k -> one(T),
+                       primaries=true)
     for b in 1:nblocks(p.diag)
         interiorview(p.diag, b, DIAG_RESET) .= zero(T)
         interiorview(p.diag, b, DIAG_CAPPED) .= zero(T)
@@ -106,10 +108,28 @@ end
 """
     bssn_solve(p::BSSNProblem, u, tspan; dt, alias_u0 = false) -> u′
 
-Integrate `p` from `u` over `tspan` and return the state at `tspan[2]`.
+Integrate `p` from `u` over `tspan` and return the state at `tspan[2]`,
+settled ([`settle!`](@ref)).
 """
 function bssn_solve(p::BSSNProblem, u, tspan; dt, alias_u0::Bool=false)
     integ = bssn_integrator(p, u, tspan; dt=dt, alias_u0=alias_u0)
     IRK.solve!(integ)
-    return integ.u
+    return settle!(p, integ.u, tspan[2])
+end
+
+"""
+    settle!(p::BSSNProblem, u, t) -> u
+
+The state `u` at time `t` as the mesh sees it: scattered, filled with this
+`t`'s hook and gathered back. A block holds both face planes (TreeAMR 0.3,
+closed blocks), so a point on a block face has a copy on every block
+holding it; the integrator carries each copy with its own right-hand side,
+and only a fill makes them one number again (and writes a prescribed outer
+wall from the hook). Whatever reads a state — an error, a norm, a regrid, a
+checkpoint — reads it settled.
+"""
+function settle!(p::BSSNProblem{T}, u, t) where {T}
+    prepare!(p, u, T(t))
+    gather!(u, p.U)
+    return u
 end

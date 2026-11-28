@@ -78,6 +78,11 @@ end
         p, u, d0 = rhs_of(g0)
         @test all(iszero, d0)
         u1 = bssn_solve(p, u, (zero(T), T(1) / T(2)); dt=T(1) / T(8))
-        @test statearray(u1, p.U)[:, :, :, frozen, :] == statearray(u, p.U)[:, :, :, frozen, :]
+        # Against the initial state as the mesh sees it (TreeAMR 0.3): `u`
+        # is the noise as drawn, before a fill projects its mirror planes
+        # and makes the seam's copies one number; `bssn_solve` returns a
+        # settled state.
+        u0 = settle!(p, copy(u), zero(T))
+        @test statearray(u1, p.U)[:, :, :, frozen, :] == statearray(u0, p.U)[:, :, :, frozen, :]
     end
 end

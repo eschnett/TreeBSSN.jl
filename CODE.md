@@ -558,7 +558,26 @@ All caps except `α_min` default to `∞`. The limiter adds what it did to two
 ## Boundaries and symmetries
 
 - **Outer faces.** Dirichlet from the background's exact BSSN state at the
-  current time (`dirichlet`).
+  current time (`dirichlet`), in the ghosts beyond the face. The wall plane
+  itself is an own point of its blocks since TreeAMR 0.3 (closed blocks)
+  and is evolved, on both sides of the box (`wall = :evolved`, TreeAMR's
+  default); before 0.3 the low wall was evolved and the high one a ghost
+  plane the hook wrote. Prescribing both (`wall = :prescribed`) was
+  measured on the Kerr-Schild box at `N = 8, 12, 16`: errors smaller
+  (1.12e-8, 2.78e-9, 9.66e-10 against 1.43e-8, 3.29e-9, 1.10e-9 evolved
+  and 1.54e-8, 3.45e-9, 1.14e-9 before 0.3) but a rate of 3.52 (3.57
+  refined) against the asserted 3.7, the exact plane moving the boundary
+  layer one point in; evolved, 3.70 (3.72), where 0.2.12 gave 3.75
+  (3.81). The hole tests on the rotating octant pass either way (with
+  TreeAMR's fix that prescribes outer faces only, not the mirror plane).
+- **Copies of a point.** A point on a block face has a copy on every block
+  holding it (TreeAMR 0.3); the integrator carries each with its own
+  right-hand side, so whatever reads a state reads it settled
+  (`settle!`: scatter, fill, gather), as `bssn_solve` and `evolve!` return
+  it, and sums over the mesh take `primaries = true`. Positions go through
+  TreeAMR's `nodeposition` (`point_position`, `block_corners`), so the
+  copies sit at one position, and `add_noise!` draws from a hash of the
+  position, so they get one value.
 - **Mirrors and the rotating seam.** These are TreeAMR's (M10, M12),
   configured by the variables' tensor types (`boundaries.jl`):
   - a component is odd across `x^d = 0` when `d` occurs an odd number of
