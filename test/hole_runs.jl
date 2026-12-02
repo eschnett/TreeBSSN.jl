@@ -279,7 +279,7 @@ end
 
 const COLUMNS = (:t, :dt, :steps, :ham_l2, :ham_linf, :mom_l2, :mom_linf, :gam_l2,
                  :gam_linf, :err_l2, :err_linf, :alpha_l2, :alpha_linf, :theta_l2,
-                 :theta_linf, :α_min, :φ_max, :χ_min, :K_max, :resets, :capped, :area, :M_irr, :J, :M_ch, :r_min, :r_max, :wall)
+                 :theta_linf, :α_min, :φ_max, :χ_min, :K_max, :resets, :capped, :unif_dev, :area, :M_irr, :J, :M_ch, :r_min, :r_max, :wall)
 csv = open(joinpath(outdir, "record.csv"), "w")
 println(csv, join(string.(COLUMNS), ","))
 flush(csv)

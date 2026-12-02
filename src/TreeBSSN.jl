@@ -42,7 +42,7 @@ export dirichlet, has_outer_face, state_parity, even_parity, state_rotation,
 
 # Evolution and time integration
 export BSSNProblem, bssn_rhs!, bssn_dt, convergence_rate, default_simd_width
-export state_partition, bssn_limiter!, bssn_integrator, bssn_solve, settle!
+export state_partition, bssn_limiter!, bssn_integrator, bssn_solve
 
 # Constraints, errors and norms
 export AllPoints, ExcludedSphere, ShellMask, case_mask

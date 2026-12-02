@@ -9,7 +9,8 @@ const Q = 4
 const OPS = Operators(prolongation=Q + 2, restriction=Q + 2)
 
 # The field set, the problem and the exact data at `t = 0` for `case` on
-# `forest`, the way `evolve!` builds them.
+# `forest`, the way `evolve!` builds them: unified, as every stored state is
+# (TreeAMR 0.3.3). A test that writes the state again unifies it again.
 function bssn_setup(::Type{T}, case, forest; q=Q, ops=Operators(prolongation=q + 2,
                                                                  restriction=q + 2),
                     simd_width=nothing) where {T}
@@ -20,6 +21,7 @@ function bssn_setup(::Type{T}, case, forest; q=Q, ops=Operators(prolongation=q +
     fill_exact!(U, case, zero(T))
     u = statevector(U)
     gather!(u, U)
+    unify!(u, U, p.schedule)
     return U, p, u
 end
 

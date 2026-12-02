@@ -1,13 +1,17 @@
 # One right-hand-side evaluation: the kernel, the problem it reads, and the
 # time step.
 #
-# TreeAMR's contract is three steps and nothing between them,
+# TreeAMR's contract is four steps and nothing between them,
 #
 #     scatter!(U, u)                                         # state → working array
 #     fill_ghosts!(U, schedule; boundary = dirichlet(case, t))
 #     map_blocks!(bssn_rhs_kernel!, U, statearray(du, U), …)
+#     unify!(du, U, schedule)                                # one value per point
 #
-# and the kernel is block-local: it reads its own block's stored points and
+# the last of which keeps every stored state unified (TreeAMR 0.3.3's rule,
+# `docs/src/unified.md`): the copies of a point on a block face each get their
+# own block's right-hand side, and without it they drift apart in `u` by the
+# coarse grid's truncation error at a coarse-fine face. The kernel is block-local: it reads its own block's stored points and
 # nothing else, so it runs on every backend unchanged.
 #
 # **The kernel loads before it computes** (`CODE.md`, "The right-hand side"):
@@ -349,13 +353,18 @@ end
 
 One right-hand-side evaluation, in SciML's `f!(du, u, p, t)` signature: scatter
 the state into the working array, fill the ghosts (with the Dirichlet hook of
-this `t`), and launch [`bssn_rhs_kernel!`](@ref). `u` is never mutated.
+this `t`), launch [`bssn_rhs_kernel!`](@ref), and unify `du` (TreeAMR's
+`unify!`), so that every copy of a shared point gets its primary's right-hand
+side and a unified state stays unified, bit for bit, through the integrator's
+linear combinations. `u` is never mutated. The outer walls are evolved
+(`wall = :evolved`), so there is no prescribed wall to write into `du` first.
 """
 function bssn_rhs!(du, u, p::BSSNProblem{T}, t) where {T}
     prepare!(p, u, t)
     map_blocks!(bssn_rhs_kernel!, p.U, statearray(du, p.U), p.U.work, p.spacings,
                 p.case.gauge, p.case.formulation, p.case.ε_KO, p.valG, p.valq, p.valdiss,
                 p.valsimd, p.valN)
+    unify!(du, p.U, p.schedule)
     return nothing
 end
 

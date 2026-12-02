@@ -46,6 +46,7 @@ fill_exact!(Uc, case, zero(T))
 add_noise!(Uc, Xoshiro(1); amplitude=1e-4)
 uc = statevector(Uc)
 gather!(uc, Uc)
+unify!(uc, Uc, pc.schedule)
 duc = similar(uc)
 bssn_rhs!(duc, uc, pc, zero(T))
 
@@ -90,6 +91,7 @@ p = BSSNProblem(U, GhostSchedule(U, OPS), big; q=4)
 fill_exact!(U, big, zero(T))
 u = statevector(U)
 gather!(u, U)
+unify!(u, U, p.schedule)
 du = similar(u)
 npts = nleaves(bforest) * 32^3
 args = (statearray(du, U), U.work, p.spacings, big.gauge, big.formulation, big.ε_KO,

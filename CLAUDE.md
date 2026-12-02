@@ -96,6 +96,14 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
   in a Dirichlet box.** Exact ghosts next to evolved points make a layer.
   On exact data it converges at 4. Do not "fix" the order test by
   loosening it.
+- **Every stored state is unified** (TreeAMR's rule, Erik, 2026-12-01;
+  `~/src/jl/TreeAMR/docs/src/unified.md`). Every copy of a shared point
+  holds the value `unify!` gives it, bit for bit.
+  - `bssn_rhs!` and `bssn_limiter!` end with `unify!`; a new writer of the
+    state (initial data after `gather!`, noise, a regrid) unifies after it.
+  - Do not settle a state before reading it: there is no `settle!` any
+    more. `isunified` checks the rule with zero tolerance
+    (`unified_tests.jl`), and the record's `unif_dev` must stay 0.
 - **Every hook depends on time.** `dirichlet(case, t)` is built at each call
   with that call's `t`.
 - **Kernel rules (TreeGH's):**
@@ -125,8 +133,8 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
 
 - Julia ≥ 1.13, the only version tested (Erik, 2026-10-16: supporting
   older versions slows development and is not useful at the moment).
-  TreeAMR 0.3 (closed blocks; until it is released, from the checkout
-  beside this one through a `[sources]` path entry) — before it 0.2
+  TreeAMR 0.3.3 from General (0.3: closed blocks; 0.3.3: `isunified` and
+  the unified-state rule) — before it 0.2
   (the rotating seam came in 0.1.7; 0.2 moved the checkpoints
   out into the companion package TreeIOHDF5, which this package will need
   only once it checkpoints; the HDF5 dependency that loaded TreeAMR's old
