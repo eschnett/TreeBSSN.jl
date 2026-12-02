@@ -139,6 +139,9 @@ every chunk, each a `NamedTuple` of `Float64`s and counts —
 - `α_min`, `φ_max` (BSSN) or `χ_min` (Z4c), `K_max`, `finite`, `theta_l2` and
   `theta_linf` (Z4c's `Θ`, zero for BSSN), and the limiter's `resets` and `capped`
   over the chunk;
+- `unif_dev`, TreeAMR's `unified_deviation` of the state: the largest
+  difference between a copy of a shared point and the value `unify!` gives it,
+  zero as long as every write of the state is unified;
 - at the horizon cadence (the case's [`Horizon`](@ref), or `horizon_every`
   records), `horizon_success`, `area`, `M_irr`, `J`, `M_ch`, `r_min`, `r_mean`,
   `r_max` — `nothing` otherwise;
@@ -187,6 +190,9 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
     perturb === nothing || perturb(U)
     u = statevector(U)
     gather!(u, U)
+    # Every stored state is unified (TreeAMR 0.3.3): data written from positions
+    # disagree across a periodic wrap, and a perturbation may differ per copy.
+    unify!(u, U, schedule)
     all(isfinite, u) || throw(ArgumentError(
         "the initial data is not finite: $(count(!isfinite, u)) of $(length(u)) " *
         "values are NaN or Inf. A smoothed hole is finite everywhere; an " *
@@ -208,6 +214,7 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
         e = error_norms(p)
         ex = state_extrema(p, u)
         lc = clear_limiter_counts!(p)
+        dev = unified_deviation(u, p.U, p.schedule)
         hrow = (horizon_success=nothing, area=nothing, M_irr=nothing, J=nothing,
                 M_ch=nothing, r_min=nothing, r_mean=nothing, r_max=nothing)
         if hz !== nothing && hz.every > 0 && iszero(mod(length(records), hz.every)) &&
@@ -239,7 +246,7 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
                χ_min=ex.χ_min === nothing ? nothing : R(ex.χ_min),
                theta_l2=R(c.theta_l2), theta_linf=R(c.theta_linf),
                K_max=R(ex.K_max), finite=ex.finite, resets=R(lc.resets),
-               capped=R(lc.capped), hrow..., nblocks=nleaves(forest),
+               capped=R(lc.capped), unif_dev=R(dev), hrow..., nblocks=nleaves(forest),
                levels=forest_levels(forest), h=R(minimum_spacing(T, forest)),
                wall=time() - t0_wall)
         push!(records, row)
@@ -270,7 +277,7 @@ function evolve!(::Type{T}, case::BSSNCase{T}; forest, q::Integer, ops, t_end,
         for _ in 1:steps
             IRK.step!(integ)
         end
-        u = settle!(p, integ.u, stop)
+        u = integ.u
         nsteps += steps
         # one level per listed time this chunk reached
         while next_coarsen ≤ length(drops) && stop ≥ drops[next_coarsen] * (1 - eps(T))
@@ -314,8 +321,10 @@ function finest_extent(::Type{T}, forest, center) where {T}
 end
 
 # Coarsen every leaf of the finest level onto its parent, moving the state
-# with it: the state is scattered into `U` first, `regrid!` restricts it, and
-# the schedule and the state vector are rebuilt for the new mesh.
+# with it: the state is scattered into `U` first, `regrid!` restricts it, the
+# schedule is rebuilt for the new mesh, and a fill with the hook before the
+# gather gives a unified state (TreeAMR's recipe: `regrid!` does not unify by
+# itself).
 function coarsen_finest!(forest, U, schedule, u, case, ops, t)
     lmax = maximum(level, forest.leaves)
     lmax > 0 || throw(ArgumentError(
@@ -325,6 +334,11 @@ function coarsen_finest!(forest, U, schedule, u, case, ops, t)
     regrid!(forest, U => schedule; flags=flags, boundary=dirichlet(case, t)) || error(
         "internal error: coarsening level $lmax left the mesh as it was")
     schedule = GhostSchedule(U, ops)
+    if has_outer_face(case)
+        fill_ghosts!(U, schedule; boundary=dirichlet(case, t))
+    else
+        fill_ghosts!(U, schedule)
+    end
     u = statevector(U)
     gather!(u, U)
     return U, schedule, u

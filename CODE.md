@@ -553,7 +553,8 @@ it does three things:
 
 All caps except `α_min` default to `∞`. The limiter adds what it did to two
 `diag` slots, and the record reports the totals per chunk (`resets`,
-`capped`).
+`capped`). It ends with `unify!` (see "Copies of a point"): it writes every
+point, so TreeAMR's "only when it wrote" is always.
 
 ## Boundaries and symmetries
 
@@ -571,10 +572,27 @@ All caps except `α_min` default to `∞`. The limiter adds what it did to two
   (3.81). The hole tests on the rotating octant pass either way (with
   TreeAMR's fix that prescribes outer faces only, not the mirror plane).
 - **Copies of a point.** A point on a block face has a copy on every block
-  holding it (TreeAMR 0.3); the integrator carries each with its own
-  right-hand side, so whatever reads a state reads it settled
-  (`settle!`: scatter, fill, gather), as `bssn_solve` and `evolve!` return
-  it, and sums over the mesh take `primaries = true`. Positions go through
+  holding it (TreeAMR 0.3). Every stored state is unified (TreeAMR 0.3.3's
+  rule, Erik, 2026-12-01): every copy holds the value `unify!` gives it,
+  bit for bit. `bssn_rhs!` ends with `unify!(du)`, so the integrator's
+  linear combinations keep a unified state unified; the limiter ends with
+  `unify!(u)`, since it writes every point and is not equivariant bit for
+  bit under the seam's quarter turn; the initial data are unified after
+  the gather, and `coarsen_finest!` fills with the hook before it gathers.
+  Before the rule, a state was settled before it was read (`settle!`:
+  scatter, fill, gather), and the copies in between drifted. `isunified`
+  checks the rule with zero tolerance after every step on every kind of
+  face (`unified_tests.jl`); the record's `unif_dev` is
+  `unified_deviation` per chunk. Sums over the mesh take
+  `primaries = true`.
+  - Cost (4 threads, measured 2026-12-01): `unify!(du)` is 1.93 ms
+    against 96.0 ms for a right-hand side on the rotating octant with
+    `N = 16` and radii 4, 2 (22 blocks, 2.0 %), and 0.70 ms against
+    66.1 ms on the refined Kerr-Schild box at `N = 16` (15 blocks, 1.1 %).
+  - The errors are read from the filled working array, so the rule moved
+    them by rounding only: the Kerr-Schild box still converges at 3.70
+    (1.43e-8, 3.29e-9, 1.10e-9 at `N = 8, 12, 16`) and at 3.72 refined
+    (1.03e-8, 2.34e-9, 7.78e-10). All 597 tests pass at 4 threads. Positions go through
   TreeAMR's `nodeposition` (`point_position`, `block_corners`), so the
   copies sit at one position, and `add_noise!` draws from a hash of the
   position, so they get one value.

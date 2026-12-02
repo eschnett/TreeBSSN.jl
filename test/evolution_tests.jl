@@ -34,6 +34,7 @@ end
     U, p1, u = bssn_setup(T, case, forest; simd_width=1)
     add_noise!(U, Xoshiro(1); amplitude=1e-3)
     gather!(u, U)
+    unify!(u, U, p1.schedule)
     _, pW, _ = bssn_setup(T, case, forest; simd_width=4)
     du1 = similar(u)
     duW = similar(u)
@@ -48,6 +49,7 @@ end
     U, p, u = bssn_setup(T, case, bssn_forest(T, case; N=8, roots=1))
     add_noise!(U, Xoshiro(2); amplitude=1e-2)
     gather!(u, U)
+    unify!(u, U, p.schedule)
     bssn_limiter!(u, nothing, p, zero(T))
     bssn_constraints!(p, u, zero(T); mask=AllPoints())
     @test masked_norms(p, TreeBSSN.DIAG_DETGT).linf < 1e-14
@@ -67,6 +69,7 @@ end
             U, p, u = bssn_setup(T, case, bssn_forest(T, case; N=8, roots=1))
             add_noise!(U, Xoshiro(3); amplitude=1e-3)
             gather!(u, U)
+            unify!(u, U, p.schedule)
             du = similar(u)
             bssn_rhs!(du, u, p, zero(T))
             (p, u, statearray(du, U)[:, :, :, frozen, :])
@@ -77,12 +80,10 @@ end
         @test maximum(abs, dAB) > 1e-3
         p, u, d0 = rhs_of(g0)
         @test all(iszero, d0)
-        u1 = bssn_solve(p, u, (zero(T), T(1) / T(2)); dt=T(1) / T(8))
-        # Against the initial state as the mesh sees it (TreeAMR 0.3): `u`
-        # is the noise as drawn, before a fill projects its mirror planes
-        # and makes the seam's copies one number; `bssn_solve` returns a
-        # settled state.
-        u0 = settle!(p, copy(u), zero(T))
-        @test statearray(u1, p.U)[:, :, :, frozen, :] == statearray(u0, p.U)[:, :, :, frozen, :]
+        u1 = bssn_solve(p, copy(u), (zero(T), T(1) / T(2)); dt=T(1) / T(8))
+        # `u` was unified after the noise (its mirror planes projected, the
+        # seam's copies made one number), and the right-hand side is zero
+        # in these slots at every copy.
+        @test statearray(u1, p.U)[:, :, :, frozen, :] == statearray(u, p.U)[:, :, :, frozen, :]
     end
 end

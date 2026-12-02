@@ -12,6 +12,7 @@ using TreeBSSN
     # A helper, not a test file: the fixtures the mesh tests share.
     include("evolution_cases.jl")
     include("evolution_tests.jl")
+    include("unified_tests.jl")
     include("convergence_tests.jl")
     include("symmetry_tests.jl")
     include("driver_tests.jl")

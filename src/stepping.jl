@@ -62,11 +62,16 @@ right-hand side reads, and the step's result — has `det γ̃ = 1`, `tr Ã = 0`
 and its variables within the case's caps ([`bssn_enforce`](@ref); McLachlan's
 `ML_BSSN_Enforce` runs in `MoL_PostStepModify`, after every substep, which is
 the same set of states). It is the only place the state is written outside the
-integrator's own arithmetic.
+integrator's own arithmetic, so it ends with TreeAMR's `unify!`: the
+enforcement writes every point (the rescaling to `det γ̃ = 1` rounds), and it
+is not equivariant bit for bit under the rotating seam's quarter turn (the
+determinant's rounding, and the validity test reading `γ̃_xx` but not
+`γ̃_yy`), so a seam's copies would part in the last bit without it.
 """
 function bssn_limiter!(u, integrator, p, t)
     map_blocks!(bssn_enforce_kernel!, p.U, statearray(u, p.U), p.diag.work,
                 p.case.formulation, p.case.caps, p.valN)
+    unify!(u, p.U, p.schedule)
     return nothing
 end
 
@@ -108,28 +113,12 @@ end
 """
     bssn_solve(p::BSSNProblem, u, tspan; dt, alias_u0 = false) -> u′
 
-Integrate `p` from `u` over `tspan` and return the state at `tspan[2]`,
-settled ([`settle!`](@ref)).
+Integrate `p` from `u` over `tspan` and return the state at `tspan[2]`. A
+state that starts unified (TreeAMR's `isunified`) ends unified: the
+right-hand side and the limiter both end with `unify!`.
 """
 function bssn_solve(p::BSSNProblem, u, tspan; dt, alias_u0::Bool=false)
     integ = bssn_integrator(p, u, tspan; dt=dt, alias_u0=alias_u0)
     IRK.solve!(integ)
-    return settle!(p, integ.u, tspan[2])
-end
-
-"""
-    settle!(p::BSSNProblem, u, t) -> u
-
-The state `u` at time `t` as the mesh sees it: scattered, filled with this
-`t`'s hook and gathered back. A block holds both face planes (TreeAMR 0.3,
-closed blocks), so a point on a block face has a copy on every block
-holding it; the integrator carries each copy with its own right-hand side,
-and only a fill makes them one number again (and writes a prescribed outer
-wall from the hook). Whatever reads a state — an error, a norm, a regrid, a
-checkpoint — reads it settled.
-"""
-function settle!(p::BSSNProblem{T}, u, t) where {T}
-    prepare!(p, u, T(t))
-    gather!(u, p.U)
-    return u
+    return integ.u
 end

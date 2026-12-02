@@ -14,6 +14,8 @@
     rec = out.records
     @test length(rec) == 3
     @test all(r -> r.finite, rec)
+    # every recorded state is unified: no copy of a shared point has drifted
+    @test all(r -> r.unif_dev == 0, rec)
     # the lapse collapses at the puncture
     @test rec[end].α_min < rec[1].α_min / 2
     # the constraints outside r₊/2 stay at the level of the initial data's
@@ -60,6 +62,9 @@ end
     @test rec[1].h == 1 / 8 && rec[2].h == 1 / 4 && rec[3].h == 1 / 4
     @test rec[2].steps == 5 && rec[3].steps == 3 && rec[3].dt ≈ 1 / 12
     @test length(out.levels) == 2
+    # the regrid's fill and gather leave the state unified, and it stays so
+    @test all(r -> r.unif_dev == 0, rec)
+    @test isunified(out.u, out.U, out.problem.schedule)
     # the horizon of Schwarzschild's isotropic slice, at r = M/2 with M_irr = M,
     # found from the seed M/2
     @test rec[1].horizon_success

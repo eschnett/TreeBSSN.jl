@@ -67,6 +67,7 @@ end
             end
         end
         gather!(u, U)
+        unify!(u, U, p.schedule)
         u1 = bssn_solve(p, u, (zero(T), T(1) / T(2)); dt=T(1) / T(80))
         bssn_constraints!(p, u1, T(1) / T(2))
         constraint_norms(p).theta_l2
