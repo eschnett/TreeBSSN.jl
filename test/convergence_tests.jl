@@ -2,18 +2,17 @@
 # solution of the whole system in this gauge, stays at the exact solution up to
 # an error that falls as h⁴ — on a uniform mesh and across a coarse–fine
 # interface, which is where an interpolation of the wrong order would cost an
-# order (prolongation q + 2).
+# order (prolongation q + 2). The quick tier keeps the refined mesh, which has
+# uniform regions as well as the interface; the uniform mesh is the gate's.
 
-@testset "The Kerr-Schild exterior converges at fourth order" begin
+@tier_each (refined ? :quick : :gate) @testset "The Kerr-Schild exterior converges at fourth order: refined = $refined" for refined in (false, true)
     T = Float64
     case = ks_box_case(T)
-    for refined in (false, true)
-        rs = [bssn_errors(T, case; N=N, roots=2, refined=refined, t_end=T(1) / T(4))
-              for N in (8, 12, 16)]
-        rate = convergence_rate([r.h for r in rs], [r.err for r in rs])
-        @test 3.7 < rate < 4.4
-        @test rs[end].err < 2e-9
-    end
+    rs = [bssn_errors(T, case; N=N, roots=2, refined=refined, t_end=T(1) / T(4))
+          for N in (8, 12, 16)]
+    rate = convergence_rate([r.h for r in rs], [r.err for r in rs])
+    @test 3.7 < rate < 4.4
+    @test rs[end].err < 2e-9
 end
 
 @testset "The constraints of exact data converge at fourth order" begin

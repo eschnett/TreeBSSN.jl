@@ -3,11 +3,12 @@
 # Float32x2 — a type with no `cbrt`, no `Int` conversion and no SIMD lanes —
 # computes them to its own. (The mesh run at Float32x2 works too, but compiling
 # the kernel for a software float costs six minutes, so the suite stops at the
-# algebra.)
+# algebra.) The mesh run at Float32 compiles the whole scheme for a second
+# type, so it is the gate's; the algebra at Float32x2 is cheap and stays quick.
 
 using MultiFloats: Float32x2
 
-@testset "The scheme runs at Float32" begin
+@tier :gate @testset "The scheme runs at Float32" begin
     ref = bssn_errors(Float64, ks_box_case(Float64); N=8, roots=1, t_end=1 // 8)
     r = bssn_errors(Float32, ks_box_case(Float32); N=8, roots=1, t_end=Float32(1) / 8)
     @test r.u isa Vector{Float32}
