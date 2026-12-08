@@ -84,6 +84,12 @@ Made with Erik, 2026-10-09:
   roundoff (`CODE.md`, "On a GPU"), at 6 ns a point on an H200. It loads
   every derivative before it computes, about 160 live values, which spills;
   TreeGH's streaming order (1.1 ns a point for GH) is the remedy.
+- **A device test in the suite.** `test/gpu_smoke.jl` prints the device's
+  numbers beside the CPU's but asserts nothing, so no tier runs it, and the
+  gate has no `jobs/gate-gpu.toml` (`CODE.md`, "Tests"). Its first two parts
+  as a test file, on the CPU by default and on CUDA in `Float64` and
+  `Float32` in the gate, would check every kernel on a device before a
+  merge.
 - **Adaptive regridding and checkpointing.** TreeGH's Löhner indicator,
   regrid branch and checkpoint/restart were not carried over; the comparison
   runs use fixed hierarchies.

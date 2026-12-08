@@ -39,8 +39,12 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
 ```bash
-julia --project=. -e 'using Pkg; Pkg.test(; julia_args = ["--threads=4"])'
+TREEBSSN_TEST_TIER=gate julia --project=. -e 'using Pkg; Pkg.test(; julia_args = ["--threads=4"])'
 ```
+
+The first runs the quick tier on three cores; the second the gate tier on
+four threads (TreeAMR's `TESTING.md` has the tiers, `CODE.md` "Tests" what is
+in each).
 
 ```bash
 julia --project=test -t 8 test/hole_runs.jl a=4/5 t_end=128

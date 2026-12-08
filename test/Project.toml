@@ -14,7 +14,11 @@ TreeBSSN = "1f1592ce-98de-4ee4-a5b3-41db8d6084b0"
 [sources]
 TreeBSSN = {path = ".."}
 
+# TreeAMR from 0.3.4: the tests include its shared test code,
+# `test/shared/TreeTests.jl`, which every release from 0.3.4 on ships; the
+# package itself needs only the root `Project.toml`'s bound.
 [compat]
 ForwardDiff = "1.3.3"
 MultiFloats = "3"
 SIMD = "3"
+TreeAMR = "0.3.4"

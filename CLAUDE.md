@@ -52,13 +52,77 @@ The source of truth for the BSSN equations is McLachlan:
 
 ## Commands
 
+The tests run in tiers, each within a budget, by the rules of TreeAMR's
+[`TESTING.md`](https://github.com/eschnett/TreeAMR.jl/blob/main/TESTING.md)
+(`~/src/jl/TreeAMR/TESTING.md`), which hold for every Tree* repository;
+`CODE.md`, "Tests", says what is in which tier here and how long each run
+takes.
+- The tier variable is `TREEBSSN_TEST_TIER`: `quick` unless set, `gate`,
+  `full`.
+- A run sizes itself by its core budget (`TREE_TEST_CORES`, three unless
+  set), never by the machine.
+- It takes the machine-wide test lock (`~/.julia/tree-tests.lock`), and
+  waits for it while another run holds it.
+- The layout over processes, the tiers and the lock are TreeAMR's shared
+  test code, `test/shared/TreeTests.jl`, which `runtests.jl` includes from
+  the TreeAMR it tests against (`test/Project.toml` requires 0.3.4).
+
+**Before opening a pull request, run the local run**: the quick tier, in
+processes of one thread, then the thread-independence test, whose
+subprocess counts against the budget (budget 5 min):
+
 ```bash
-julia --project=. -e 'using Pkg; Pkg.test()'
+JULIA_NUM_PRECOMPILE_TASKS=3 julia --project=. -e 'using Pkg; Pkg.test()'
+```
+
+One file or several, after the helpers (`test/helpers/`), in one process:
+
+```bash
+julia --project=test test/runtests.jl evolution_tests
+```
+
+A tier other than the quick one, or the suite on threads:
+
+```bash
+TREEBSSN_TEST_TIER=gate julia --project=. -e 'using Pkg; Pkg.test(; julia_args = ["--threads=4"])'
+```
+
+`Pkg.test` does not inherit `-t`; the thread-independence test spawns its
+own subprocess at another count either way.
+
+`kerr_puncture_tests.jl` needs ThreePunctures, which is unregistered and
+cannot be a test dependency: the runner skips it, by name, where
+ThreePunctures is not in the environment (`OPTIONAL_PACKAGES` in
+`test/test_groups.jl`).
+
+**Before a merge, the gate**: the gate tier on a cluster, on the pull
+request's head commit, as `jobs/gate.toml` (one CPU node: bounds-checked at
+one thread, and on four threads). There is no MPI test and no device test
+in the suite, so there is no MPI run and no `jobs/gate-gpu.toml`.
+`ci/gate.sh` finds TreeAMR's script in the test environment, which must be
+instantiated, and runs it on this repository: it snapshots the commit,
+submits the spec and reports. With `--post` it sets the commit status
+`gate`, which a session may do on the head commit of a pull request it
+opened and nowhere else. `TESTING.md` is the standing answer for these
+jobs:
+
+```bash
+ci/gate.sh submit --site trillium --post
 ```
 
 ```bash
-julia --project=. -e 'using Pkg; Pkg.test(; julia_args = ["--threads=4"])'
+ci/gate.sh collect --site trillium --post
 ```
+
+To cancel a gate job use `simlaunch cancel`, never `scancel`.
+
+**CI** (`.github/workflows/CI.yml`): a pull request and a push to `main` run
+the quick tier on Linux, bounds checks forced, in two jobs (`--plain`, the
+files that start no subprocess, and `--subprocesses`, the
+thread-independence test), each within ten minutes. The gate tier runs on a
+schedule, daily at 08:00 UTC when `main` changed and every Monday: Linux at
+one and four threads, macOS, and coverage on a Linux cell without forced
+bounds checks. Markdown-only changes and tags run nothing.
 
 ```bash
 julia --project=test -t 8 test/hole_runs.jl key=value ...
@@ -142,5 +206,6 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
   ApparentHorizonFinder and KorzynskiSpin come from GitHub `main` through
   `[sources]`.
 - No `Manifest.toml` is tracked.
-- CI is copied from TreeGH: Julia `"1.13"`, ubuntu and macOS, plus ubuntu
-  at 4 threads.
+- CI runs TreeAMR's `TESTING.md` runs (2026-12): the quick tier on a pull
+  request and on `main`, the gate tier on a daily schedule, Julia `"1.13"`
+  ("Commands").

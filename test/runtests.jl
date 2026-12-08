@@ -1,28 +1,102 @@
+# The test suite (TreeAMR's TESTING.md has the rules; "Tests" in CODE.md
+# what is in which tier). With no arguments it runs the files of this
+# run's tier, `TREEBSSN_TEST_TIER` (`quick` unless set; `gate`, `full`),
+# split over as many processes as the core budget allows,
+# `TREE_TEST_CORES` (3 unless set), holding the machine-wide test lock.
+# With test file names as arguments it runs those, in this process:
+#
+#     julia --project=test test/runtests.jl evolution_tests driver_tests
+#
+# which is also how each process of the suite is started. `--plain` and
+# `--subprocesses` narrow the suite to the files that start no subprocess
+# of their own, or to the one that does (the thread-independence test):
+# the two halves CI runs as two jobs. `TREE_TEST_VERBOSE=1` prints every
+# testset's time.
+#
+# The suite is expected to pass, with identical numbers, at any thread
+# count. `Pkg.test` does not inherit `-t`, so the thread count has to be
+# passed explicitly (`CLAUDE.md`).
+#
+# The shared test code, `TreeTests`, comes from the TreeAMR this suite
+# tests against, which ships its `test/` directory.
+
 using Test
 using TreeAMR
-using TreeBSSN
 
-# The suite passes, with identical numbers, at any thread count; `Pkg.test`
-# does not inherit `-t`, so pass it as `julia_args = ["--threads=4"]`.
-@info "Running the tests on $(Threads.nthreads()) thread(s)"
+include(joinpath(pkgdir(TreeAMR), "test", "shared", "TreeTests.jl"))
+using .TreeTests
 
-@testset verbose = true "TreeBSSN.jl" begin
-    include("stencils_tests.jl")
-    include("pointwise_tests.jl")
-    # A helper, not a test file: the fixtures the mesh tests share.
-    include("evolution_cases.jl")
-    include("evolution_tests.jl")
-    include("unified_tests.jl")
-    include("convergence_tests.jl")
-    include("symmetry_tests.jl")
-    include("driver_tests.jl")
-    # ThreePunctures is not a test dependency (it is unregistered and has no
-    # remote); with it in the environment, the spinning puncture is tested too
-    if Base.find_package("ThreePunctures") === nothing
-        @info "ThreePunctures is not in the environment: skipping kerr_puncture_tests.jl"
-    else
-        include("kerr_puncture_tests.jl")
+const TIER = set_tier!("TreeBSSN")
+include("test_groups.jl")
+
+const VERBOSE = get(ENV, "TREE_TEST_VERBOSE", "") == "1"
+
+const START = time()
+const PASSED = Ref(false)
+
+const OPTIONS = filter(startswith("--"), ARGS)
+const NAMED = filter(!startswith("--"), ARGS)
+issubset(OPTIONS, ("--plain", "--subprocesses")) ||
+    throw(ArgumentError("the options are --plain (the files that start no subprocess) " *
+                        "and --subprocesses (the one that does); got " * join(OPTIONS, " ")))
+
+if isempty(NAMED)
+    # The suite: this process starts the others and waits for them.
+    const PLAN = suite_plan(filter(f -> f.spawns ? !("--plain" in OPTIONS) :
+                                        !("--subprocesses" in OPTIONS),
+                                   tier_files(TEST_FILES));
+                            spawning_cores=SPAWNING_CORES, group_seconds=GROUP_SECONDS)
+    const NPROCESSES = suite_processes(PLAN)
+    @info "Running the $TIER tier of the tests in $(length(PLAN.groups)) process(es) " *
+          "of $(PLAN.threads) thread(s), on a budget of $(PLAN.budget) cores"
+    try
+        with_test_lock() do
+            @testset "TreeBSSN.jl" begin
+                @testset "Every test file is in a tier" begin
+                    # A file that `TEST_FILES` does not name runs in no
+                    # tier, and nothing else would notice.
+                    @test isempty(unlisted_test_files(TEST_FILES, @__DIR__))
+                end
+                run_suite(PLAN, @__FILE__)
+            end
+        end
+        PASSED[] = true
+    finally
+        report_left_out(; files=left_out_files(TEST_FILES))
+        println("\nAt most $NPROCESSES test process(es) at a time.")
+        report_outcome("TreeBSSN", PASSED[], time() - START)
     end
-    include("type_tests.jl")
-    include("threading_tests.jl")
+else
+    foreach(f -> include(joinpath(@__DIR__, f)), TEST_HELPERS)
+
+    const SELECTED = selected_test_files(TEST_FILES, NAMED)
+    @info "Running $(length(SELECTED)) test file(s) in the $TIER tier on " *
+          "$(Threads.nthreads()) thread(s)"
+
+    try
+        with_test_lock() do
+            @testset verbose = VERBOSE "TreeBSSN.jl" begin
+                for file in SELECTED
+                    timed(file) do
+                        package = get(OPTIONAL_PACKAGES, file, nothing)
+                        if package !== nothing && Base.find_package(package) === nothing
+                            # Skipped, and said so: a green tick claims no
+                            # more than it ran.
+                            @info "$package is not in the environment: skipping $file.jl"
+                            @testset "$file (needs $package)" begin
+                                @test_skip "$package is not in the environment"
+                            end
+                        else
+                            include("$file.jl")
+                        end
+                    end
+                end
+            end
+        end
+        PASSED[] = true
+    finally
+        report_times()
+        report_left_out()
+        report_outcome("TreeBSSN", PASSED[], time() - START)
+    end
 end

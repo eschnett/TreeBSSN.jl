@@ -19,6 +19,7 @@
 - [On a GPU](#on-a-gpu)
 - [The comparison with TreeGH](#the-comparison-with-treegh)
 - [Differences from McLachlan](#differences-from-mclachlan)
+- [Tests](#tests)
 
 ## What this is
 
@@ -1055,3 +1056,99 @@ the layout of the table above:
 - **Outer boundary.** Dirichlet, not NewRad.
 - **Time.** No subcycling, and prolongation of order `q + 2 = 6` rather than
   5.
+
+## Tests
+
+The suite follows TreeAMR's `TESTING.md` (2026-12-08): three tiers, `quick ⊆
+gate ⊆ full`, chosen by `TREEBSSN_TEST_TIER`, and five runs (`CLAUDE.md`,
+"Commands", has the commands). The runner is TreeAMR's shared `TreeTests`,
+on a budget of three cores (`TREE_TEST_CORES`) under the machine-wide test
+lock. TreeBSSN needs two tiers: the gate tier is the whole suite, and the
+full tier is the same set, since every file runs in under three minutes and
+there is no long evolution, no MPI and no device test.
+
+**Every file runs on its own** after the helpers in `test/helpers/`
+(`julia --project=test test/runtests.jl <file>`), so that the suite splits
+over processes. Before, the files ran in one process in a fixed order, and
+two took definitions from earlier ones:
+- `evolution_cases.jl` (`bssn_setup`, `bssn_errors`, `ks_box_case`, `Q`,
+  `OPS`), which `runtests.jl` included as a helper between the files, moved
+  to `test/helpers/`;
+- `kerr_puncture_tests.jl` used `exact_derivatives`,
+  `exact_derivatives_z4c`, `GAUGE`, `Z4C` and `exact_state_allocations`
+  from `pointwise_tests.jl`, and `type_tests.jl` its import of `SVector`:
+  they moved to `test/helpers/exact_derivatives.jl` and
+  `test/helpers/common.jl`.
+
+Each file alone passed, in the full tier, before the tiers were assigned.
+
+**The files**, each one's seconds alone on the laptop at one thread, no
+forced bounds checks, three at a time (load about 11, 2026-12-08), in the
+quick tier and, where it differs, the gate tier:
+
+| File | Quick | Gate | Left to the gate |
+|---|---|---|---|
+| `stencils_tests` | 6 | | |
+| `pointwise_tests` | 93 | 150 | Z4c's field equations as `∂ₜ` of a time-dependent solution |
+| `evolution_tests` | 70 | | |
+| `unified_tests` | 54 | | |
+| `convergence_tests` | 76 | 111 | the Kerr-Schild exterior's convergence on the uniform mesh |
+| `symmetry_tests` | 29 | | |
+| `driver_tests` | 115 | | |
+| `kerr_puncture_tests` | 5 | | (skipped without ThreePunctures) |
+| `type_tests` | 16 | 57 | the mesh run at `Float32` |
+| `threading_tests` | 57 | 135 | the Z4c run's thread independence |
+
+**What left the quick tier, and why.** The suite is compilation-bound: the
+whole suite as the quick tier took 4m45 under `Pkg.test` on three cores
+(tests 254 s: groups of 166, 151 and 106 s, then the thread-independence
+test, 86 s), inside the five minutes but with no margin, and GitHub's
+bounds-checked job is slower. Four second instances moved to the gate, each
+of a claim whose first instance stays quick:
+- **Z4c's thread independence.** Each of the test's two subprocesses
+  compiled and ran BSSN and then Z4c; the quick tier keeps BSSN, the gate
+  both (two testsets).
+- **The uniform mesh's fourth order.** The refined mesh stays quick: it has
+  uniform regions as well as the coarse–fine interface the claim is about.
+- **The mesh run at `Float32`.** `TESTING.md` puts the second float type in
+  the gate; it compiles the whole scheme again. The algebra at `Float32x2`
+  (8 s) stays quick.
+- **Z4c's field equations as `∂ₜ`** of the boosted, rotated hole, the
+  costliest ForwardDiff compilation after BSSN's. The quick tier still ties
+  Z4c's equations to BSSN's term by term (`Θ = 0`, `κ₁ = 0`), and checks
+  Kerr-Schild as Z4c's fixed point.
+
+The thread-independence test's subprocess now runs at the run's core budget
+(at most four threads, three on the laptop), and `SPAWNING_CORES` is four.
+
+**ThreePunctures.** `kerr_puncture_tests.jl` needs ThreePunctures, which is
+unregistered and has no remote, so it cannot be in `test/Project.toml`.
+`OPTIONAL_PACKAGES` in `test/test_groups.jl` names it: where ThreePunctures
+is not in the environment, the runner replaces the file by a testset holding
+one skipped test, named for the file, so that a green tick does not claim
+it. It is in the quick tier, and runs wherever ThreePunctures is (a test
+environment it was added to by hand, or the default environment in the load
+path); on GitHub and in the gate it is skipped.
+
+**Files in `test/` outside the suite.** None is named `*_tests.jl`, so the
+check that every test file is in a tier does not count them:
+- `gpu_smoke.jl` is a script for a CUDA environment: one right-hand side,
+  the limiter and the monitors, and a short `evolve!`, on the CPU and the
+  device, printed side by side, then the cost per point ("On a GPU"). It
+  has no assertions and needs CUDA, so it is in no tier; and since the
+  suite has no device test, the gate has no `jobs/gate-gpu.toml` and the
+  local run no Metal half. A device test with assertions, run on CUDA by the
+  gate, is future work.
+- `hole_runs.jl` is the long-run script (minutes to days, SimWatch), and
+  `lapse_profile.jl` a study of the lapse along the axis built on it;
+  `simwatch_plots.jl` is `hole_runs.jl`'s helper for SimWatch's thumbnails,
+  loaded from the stacked environment `test/plots`.
+
+**The runs**, and their times:
+
+| Run | Where | Time |
+|---|---|---|
+| local, quick tier | laptop, `Pkg.test()`, 3 cores, load about 11 | 3m22 (tests 196 s: groups of 103, 129 and 87 s, then the thread-independence test, 66 s) |
+
+Before the tiers, every pull request ran the whole suite in one process on
+GitHub, at one and four threads and on macOS: 13–15 minutes a job.
