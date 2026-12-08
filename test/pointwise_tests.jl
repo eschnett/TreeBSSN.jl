@@ -18,23 +18,8 @@ using SpacetimeMetrics: KerrSchild, Minkowski, boost, rotate, metric
 using StaticArrays: SMatrix, SVector, setindex
 using TreeBSSN: OB, OBETA, OGT, OAT, OXT, IA, IALPHA, IPHI, ITRK, sym_det
 
-const GAUGE = BSSNGauge()
-const PAIRS = ((1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3))
-
-# The state at `x` and its exact first and second derivatives and advection,
-# in the layout `bssn_rhs_point` reads.
-function exact_derivatives(bg, t, x; gauge=GAUGE)
-    F(y) = bssn_state(bg, gauge, t, y)
-    u = F(x)
-    J = ForwardDiff.jacobian(F, x)
-    d1 = ntuple(k -> SVector{NV}(J[:, k]), 3)
-    H = ForwardDiff.jacobian(y -> ForwardDiff.jacobian(F, y), x)
-    d2 = ntuple(p -> SVector{NV}(H[(PAIRS[p][1] - 1) * NV + v, PAIRS[p][2]] for v in 1:NV),
-                6)
-    β = (u[OBETA + 1], u[OBETA + 2], u[OBETA + 3])
-    adv = SVector{NV}(sum(β[k] * d1[k][v] for k in 1:3) for v in 1:NV)
-    return u, d1, d2, adv
-end
+# `GAUGE`, `exact_derivatives`, `Z4C`, `exact_derivatives_z4c` and
+# `exact_state_allocations` are in `helpers/exact_derivatives.jl`.
 
 @testset "Flat space is a fixed point" begin
     u, d1, d2, adv = exact_derivatives(Minkowski(), 0.0, SVector(0.3, -0.2, 0.7))
@@ -170,21 +155,6 @@ end
 # χ = e^{−4φ} — which ties the 26 Z4c equations to the 25 BSSN ones validated
 # above, term by term, independently of any analytic solution.
 
-const Z4C = Z4c()
-
-function exact_derivatives_z4c(bg, t, x; z4c=Z4C, gauge=GAUGE)
-    F(y) = exact_state(z4c, bg, gauge, t, y)
-    u = F(x)
-    N = length(u)
-    J = ForwardDiff.jacobian(F, x)
-    d1 = ntuple(k -> SVector{N}(J[:, k]), 3)
-    H = ForwardDiff.jacobian(y -> ForwardDiff.jacobian(F, y), x)
-    d2 = ntuple(p -> SVector{N}(H[(PAIRS[p][1] - 1) * N + v, PAIRS[p][2]] for v in 1:N), 6)
-    β = (u[OBETA + 1], u[OBETA + 2], u[OBETA + 3])
-    adv = SVector{N}(sum(β[k] * d1[k][v] for k in 1:3) for v in 1:N)
-    return u, d1, d2, adv
-end
-
 @testset "Stationary Kerr-Schild is a fixed point of Z4c, Θ included" begin
     for bg in (KerrSchild(1.0, 0.6), SmoothedKerrSchild(1.0, 0.8; ε=1.0),
                SmoothedKerrSchild(1.0, 0.0; ε=0.5))
@@ -200,7 +170,9 @@ end
     end
 end
 
-@testset "Z4c's field equations are ∂ₜ of a time-dependent solution" begin
+# The second formulation's instance of the claim above, and its costliest
+# compilation; the quick tier ties Z4c to BSSN term by term instead (below).
+@tier :gate @testset "Z4c's field equations are ∂ₜ of a time-dependent solution" begin
     bg = rotate(boost(KerrSchild(1.0, 0.7), SVector(0.3, -0.2, 0.1)), 0.3, 0.5, 0.7)
     field = [1:17; 26]
     for (t, x) in ((0.3, SVector(3.0, 1.0, 2.0)), (1.1, SVector(-2.0, 2.5, -1.0)))
@@ -399,15 +371,8 @@ end
     @test horizon_seed_radius(bg, 1.0, 0.0) == 0.5
 end
 
-# A GPU kernel evaluates the exact state (initial data, Dirichlet ghosts, the
-# error reference): it must be inferred and must not allocate. A captured
-# variable that is assigned again is boxed and breaks both; that once happened
-# in `bssn_from_metric`, invisibly on the CPU (2026-10-13).
-function exact_state_allocations(f, bg, gauge, x)
-    exact_state(f, bg, gauge, 0.0, x)
-    return @allocated exact_state(f, bg, gauge, 0.0, x)
-end
-
+# A GPU kernel evaluates the exact state: it must be inferred and must not
+# allocate (`exact_state_allocations`).
 @testset "The exact state is inferred and does not allocate: $(nameof(typeof(bg)))" for bg in
         (SmoothedKerrSchild(1.0, 0.8; ε=1.0), PunctureData(1.0))
     x = SVector(0.3, 0.2, 0.1)
