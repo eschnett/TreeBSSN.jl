@@ -73,24 +73,59 @@ end
 
 @inline function Base.getindex(l::Lanes{W}, i::Int) where {W}
     a = l.a
-    return Vec{W,eltype(a)}(ntuple(k -> @inbounds(a[i + k - 1]), Val(W)))
+    return GC.@preserve a _vload(Vec{W,eltype(a)}, pointer(a, i))
 end
 @inline function Base.getindex(l::Lanes{W}, I::Vararg{Int,M}) where {W,M}
     return @inbounds l[LinearIndices(l.a)[I...]]
 end
 @inline function Base.setindex!(l::Lanes{W}, v::Vec{W}, i::Int) where {W}
     a = l.a
-    ntuple(k -> (@inbounds a[i + k - 1] = v[k]; nothing), Val(W))
+    GC.@preserve a _vstore(v, pointer(a, i))
     return l
+end
+
+# A vector load and store through the `LLVMPtr` that `pointer` gives in a
+# kernel. The CPU runs a kernel as device code (PoCL, from KernelAbstractions
+# 0.10), where an array's pointer is a device pointer and SIMD.jl's `vload`
+# and `vstore`, which take a `Ptr`, do not apply. Loading the `W` elements
+# one by one into a `Vec` instead gave the same bits but took 35–90 s to
+# compile per kernel against 7 s for this.
+_llvm_type(::Type{Float64}) = "double"
+_llvm_type(::Type{Float32}) = "float"
+
+@generated function _vload(::Type{Vec{W,T}}, p::Core.LLVMPtr{T,AS}) where {W,T,AS}
+    t = _llvm_type(T)
+    ir = """
+         %v = load <$W x $t>, ptr addrspace($AS) %0, align $(sizeof(T))
+         ret <$W x $t> %v
+         """
+    return quote
+        $(Expr(:meta, :inline))
+        Vec{$W,$T}(Base.llvmcall($ir, NTuple{$W,VecElement{$T}},
+                                 Tuple{Core.LLVMPtr{$T,$AS}}, p))
+    end
+end
+
+@generated function _vstore(v::Vec{W,T}, p::Core.LLVMPtr{T,AS}) where {W,T,AS}
+    t = _llvm_type(T)
+    ir = """
+         store <$W x $t> %1, ptr addrspace($AS) %0, align $(sizeof(T))
+         ret void
+         """
+    return quote
+        $(Expr(:meta, :inline))
+        Base.llvmcall($ir, Cvoid, Tuple{Core.LLVMPtr{$T,$AS},NTuple{$W,VecElement{$T}}},
+                      p, v.data)
+    end
 end
 
 # An array argument of the kernel as the lanes see it; anything else — `nothing`,
 # an algebraic gauge source — as it is.
 @inline lanes(::Val{W}, a::DenseArray) where {W} = Lanes{W}(a)
 @inline lanes(::Val{W}, x) where {W} = x
-# KernelAbstractions passes a `@Const` argument on the CPU as Julia's read-only
-# `Const` wrapper, which has no `pointer`; its array is its one field.
-@inline lanes(::Val{W}, a::Base.Experimental.Const) where {W} = Lanes{W}(a.a)
+# KernelAbstractions passes a `@Const` argument on the CPU as PoCL's read-only
+# `Const` wrapper, which has no `pointer`; its device array is its one field.
+@inline lanes(::Val{W}, a::KernelAbstractions.POCL.Const) where {W} = Lanes{W}(a.a)
 
 """
     is_lane_leader(i, N, W) -> Bool
