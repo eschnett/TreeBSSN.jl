@@ -5,6 +5,7 @@ import SpacetimeMetrics
 using SpacetimeMetrics: AbstractMetric, KerrSchild, Minkowski, dmetric
 using ApparentHorizonFinder: ADMVars, find_horizon, horizon_grid, horizon_points
 using KorzynskiSpin: horizon_spin
+import KernelAbstractions
 using KernelAbstractions: @Const, @index, @kernel
 using KernelAbstractions: Backend, CPU, allocate, get_backend
 using LinearAlgebra: det
@@ -12,7 +13,7 @@ using Dates: Dates, DateTime
 using TOML: TOML
 import IMEXRungeKutta as IRK
 using StaticArrays: SArray, SMatrix, SVector
-using SIMD: Vec, vifelse, vload, vstore
+using SIMD: Vec, vifelse
 using Base.Cartesian: @nexprs, @ntuple
 
 # Devices

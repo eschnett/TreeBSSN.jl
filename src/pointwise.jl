@@ -187,6 +187,11 @@ end
 @inline _anynonzero(x::Number) = !iszero(x)
 @inline _select(c::Bool, x, y) = ifelse(c, x, y)
 
+# `exp` and `abs` as the right-hand side's kernel calls them: `lanes.jl` adds
+# the `Vec` methods, which take them lane by lane.
+@inline _exp(x::Number) = exp(x)
+@inline _abs(x::Number) = abs(x)
+
 # `x^n` for a small non-negative integer `n`, by repeated multiplication, for
 # every number type (SIMD.jl's `Vec` has no general `^`).
 @inline function _ipow(x, n::Int)
@@ -346,7 +351,7 @@ McLachlan's `Xtn`, which is used wherever `Γ̃^i` is not differentiated.
 """
 @inline function bssn_geometry(::Type{T}, u, d1) where {T}
     geo = conformal_geometry(T, u, d1)
-    return (; geo..., em4phi=exp(-4 * u[IPHI]))
+    return (; geo..., em4phi=_exp(-4 * u[IPHI]))
 end
 
 """

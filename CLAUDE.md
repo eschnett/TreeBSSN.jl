@@ -65,7 +65,7 @@ takes.
   waits for it while another run holds it.
 - The layout over processes, the tiers and the lock are TreeAMR's shared
   test code, `test/shared/TreeTests.jl`, which `runtests.jl` includes from
-  the TreeAMR it tests against (`test/Project.toml` requires 0.3.4).
+  the TreeAMR it tests against (`test/Project.toml` requires 0.4).
 
 **Before opening a pull request, run the local run**: the quick tier, in
 processes of one thread, then the thread-independence test, whose
@@ -170,6 +170,20 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
     (`unified_tests.jl`), and the record's `unif_dev` must stay 0.
 - **Every hook depends on time.** `dirichlet(case, t)` is built at each call
   with that call's `t`.
+- **Every kernel is device code, on the CPU too** (KernelAbstractions
+  0.10's CPU backend is PoCL; TreeAMR's `docs/src/migration04.md`). Every
+  function a kernel calls, the coordinate callbacks and the Dirichlet hook
+  included, must compile for a device:
+  - no reduction over a range (`sum(f, 1:3)`), no capture of a non-bits
+    value (an array, a `Symbol`, a type held in a variable), no
+    allocation, no C library, no `Threads.threadid()`;
+  - on SIMD lanes, no math function of a whole `Vec` that LLVM lowers to an
+    OpenCL builtin: PoCL resolves `exp(double)` but not `exp(double4)`.
+    Take it lane by lane, as `_exp` and `_abs` do (`lanes.jl`). Load and
+    store a `Vec` whole (`_vload`, `_vstore`): element by element, the
+    lanes' kernel took 35–90 s to compile;
+  - a kernel's `exp` is PoCL's, not Julia's, so a kernel and the same
+    expression on the host agree to rounding, not bit for bit.
 - **Kernel rules (TreeGH's):**
   - no `return` in a kernel body;
   - `isbits` arguments only;
@@ -197,8 +211,9 @@ run it through `hole_runs.jl` or give it a `SimWatchWriter` of its own.
 
 - Julia ≥ 1.13, the only version tested (Erik, 2026-10-16: supporting
   older versions slows development and is not useful at the moment).
-  TreeAMR 0.3.3 from General (0.3: closed blocks; 0.3.3: `isunified` and
-  the unified-state rule) — before it 0.2
+  TreeAMR 0.4 from General, with KernelAbstractions 0.10 (0.4: the CPU
+  runs a kernel as device code, through PoCL; 0.3: closed blocks; 0.3.3:
+  `isunified` and the unified-state rule) — before it 0.2
   (the rotating seam came in 0.1.7; 0.2 moved the checkpoints
   out into the companion package TreeIOHDF5, which this package will need
   only once it checkpoints; the HDF5 dependency that loaded TreeAMR's old

@@ -206,7 +206,7 @@ end
 @inline function load_advection(::Type{T}, work, var::Int, st, sv::Int, inv_h, β,
                                 ::Val{q}, ::Val{N}) where {T,q,N}
     Da, Ds = upwind_weights(T, Val(q))
-    aβ = (abs(β[1]), abs(β[2]), abs(β[3]))
+    aβ = (_abs(β[1]), _abs(β[2]), _abs(β[3]))
     return _vars_advection(T, Val(N), Da, Ds, work, var, sv, st, β, aβ, inv_h)
 end
 

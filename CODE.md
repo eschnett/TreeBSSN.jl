@@ -615,6 +615,33 @@ point, so TreeAMR's "only when it wrote" is always.
 On the CPU it runs on SIMD lanes, `W` points along the first axis as one
 `Vec{W,T}` (TreeGH's `lanes.jl`).
 
+**The lanes as device code (TreeAMR 0.4, 2026-12-16).** KernelAbstractions
+0.10 runs a CPU kernel through PoCL, as device code, where 0.9 ran it as
+plain Julia. The scalar kernel compiled there unchanged; the lanes did not,
+in two places:
+- `Lanes` loaded and stored through SIMD.jl's `vload`/`vstore` of
+  `pointer(a, i)`, which in a PoCL kernel is an `LLVMPtr`, not a `Ptr`.
+  `_vload` and `_vstore` now load and store `<W x T>` through the `LLVMPtr`
+  by `llvmcall`. Gathering the `W` elements one by one instead gave the
+  same bits, but the lanes' kernel then took 35–90 s to compile, against
+  7 s now and 5 s for the scalar kernel: the quick tier took 916 s, and
+  the gate's bounds-checked run 1203 s.
+- `exp` and `abs` of a whole `Vec` lower to `llvm.exp.v4f64` and
+  `llvm.fabs.v4f64`, which become the OpenCL builtins `exp(double4)` and
+  `fabs(double4)`, and PoCL's library does not resolve those
+  (`_Z3expDv4_d`, `_Z4fabsDv4_d`). The algebra calls `_exp` (`e^{−4φ}`) and
+  `_abs` (the upwinding's `|β|`), whose `Vec` methods take them lane by
+  lane.
+
+The lanes give the scalar kernel's right-hand side bit for bit, BSSN and
+Z4c at `Float64` (`W = 4`) and `Float32` (`W = 8`), on the Kerr-Schild box
+at `N = 16`. Their gain is smaller under PoCL: a right-hand side on 8
+blocks of `16³` took 35 ms with lanes against 47 ms scalar (1.3×; laptop,
+one thread, under a load of 5–8, so a smoke check), where the table in
+"Measured results" has 1.8× for the kernel under KernelAbstractions 0.9.
+The kernel's cost under 0.10 is still to be measured on Symmetry
+(`PLAN.md`).
+
 It loads before it computes, about 160 live values, so on a GPU it will
 spill. TreeGH's streaming order is the remedy and is future work. The
 compiler removes the stencils of derivatives the algebra does not read.
@@ -686,6 +713,9 @@ included). The same holds for the reflecting octant at `a = 0`.
 | scalar kernel | 766 |
 | SIMD kernel (`W = 4`) | 420 |
 | the whole right-hand side (scatter, ghost fill with Dirichlet data, kernel) | 734 |
+
+These are KernelAbstractions 0.9's numbers; under 0.10 the CPU kernel is
+PoCL's ("The right-hand side").
 
 ## The lapse's floor
 
