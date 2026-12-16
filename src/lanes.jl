@@ -73,14 +73,14 @@ end
 
 @inline function Base.getindex(l::Lanes{W}, i::Int) where {W}
     a = l.a
-    return GC.@preserve a vload(Vec{W,eltype(a)}, pointer(a, i))
+    return Vec{W,eltype(a)}(ntuple(k -> @inbounds(a[i + k - 1]), Val(W)))
 end
 @inline function Base.getindex(l::Lanes{W}, I::Vararg{Int,M}) where {W,M}
     return @inbounds l[LinearIndices(l.a)[I...]]
 end
 @inline function Base.setindex!(l::Lanes{W}, v::Vec{W}, i::Int) where {W}
     a = l.a
-    GC.@preserve a vstore(v, pointer(a, i))
+    ntuple(k -> (@inbounds a[i + k - 1] = v[k]; nothing), Val(W))
     return l
 end
 
@@ -109,3 +109,12 @@ end
 # any lane, and a choice is made lane by lane.
 @inline _anynonzero(x::Vec) = any(x != zero(x))
 @inline _select(c::Vec{W,Bool}, x, y) where {W} = vifelse(c, x, y)
+
+# `exp` and `abs` lane by lane. The CPU runs a kernel as device code (PoCL,
+# from KernelAbstractions 0.10): SIMD.jl lowers `exp` and `abs` of a whole
+# `Vec` to `llvm.exp.v4f64` and `llvm.fabs.v4f64`, which become calls to the
+# OpenCL builtins `exp(double4)` and `fabs(double4)` that PoCL's library does
+# not resolve. Each lane's scalar call does resolve, and gives the scalar
+# kernel's bits.
+@inline _exp(x::Vec{W,T}) where {W,T} = Vec{W,T}(ntuple(k -> exp(x[k]), Val(W)))
+@inline _abs(x::Vec{W,T}) where {W,T} = Vec{W,T}(ntuple(k -> abs(x[k]), Val(W)))
