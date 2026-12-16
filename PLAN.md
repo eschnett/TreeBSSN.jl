@@ -84,6 +84,12 @@ Made with Erik, 2026-10-09:
   roundoff (`CODE.md`, "On a GPU"), at 6 ns a point on an H200. It loads
   every derivative before it computes, about 160 live values, which spills;
   TreeGH's streaming order (1.1 ns a point for GH) is the remedy.
+- **The CPU kernel's cost under PoCL.** KernelAbstractions 0.10 (TreeAMR
+  0.4) compiles the CPU kernel through PoCL. A smoke check on a loaded
+  laptop gave the SIMD lanes 1.3× over the scalar kernel, against 1.8×
+  under 0.9 (`CODE.md`, "The right-hand side"). Measure both kernels on
+  one Symmetry node under 0.9 and 0.10, and drop the lanes if PoCL's own
+  vectorization of the scalar kernel makes them redundant.
 - **A device test in the suite.** `test/gpu_smoke.jl` prints the device's
   numbers beside the CPU's but asserts nothing, so no tier runs it, and the
   gate has no `jobs/gate-gpu.toml` (`CODE.md`, "Tests"). Its first two parts
