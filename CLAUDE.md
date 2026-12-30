@@ -121,7 +121,7 @@ the quick tier on Linux, bounds checks forced, in two jobs (`--plain`, the
 files that start no subprocess, and `--subprocesses`, the
 thread-independence test), each within ten minutes. The gate tier runs on a
 schedule, daily at 20:00 UTC when `main` changed and every Monday: Linux at
-one and four threads, macOS, and coverage on a Linux cell without forced
+one and four threads, and coverage on a Linux cell without forced
 bounds checks. Markdown-only changes and tags run nothing.
 
 ```bash
